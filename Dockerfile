@@ -20,12 +20,16 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${GROM_VERS
 
 FROM registry:3 AS registry-maintenance
 COPY --from=backend /out/grom-registry-maintenance /usr/local/bin/grom-registry-maintenance
-RUN addgroup -S -g 101 grom
+# Claim GID 101 before upgrading: busybox 1.37.0-r32 adds a klogd system
+# account on the next free IDs, which were 100/101.
+RUN addgroup -S -g 101 grom && apk upgrade --no-cache
 ENTRYPOINT ["/usr/local/bin/grom-registry-maintenance"]
 
 FROM alpine:3.24
-RUN apk add --no-cache postgresql18-client && \
-    addgroup -S -g 101 grom && adduser -S -u 100 -G grom grom
+# Claim UID 100/GID 101 before upgrading: busybox 1.37.0-r32 adds a klogd
+# system account on the next free IDs, which were 100/101.
+RUN addgroup -S -g 101 grom && adduser -S -u 100 -G grom grom && \
+    apk upgrade --no-cache && apk add --no-cache postgresql18-client
 WORKDIR /app
 COPY --from=backend /out/grom /usr/local/bin/grom
 COPY --from=backend /out/grom-backup /usr/local/bin/grom-backup
