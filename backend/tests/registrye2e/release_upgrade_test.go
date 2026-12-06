@@ -221,4 +221,19 @@ func assertUpgradeWriterAccess(t *testing.T, api *managementClient, writer servi
 	}
 	assertTokenAction(t, token.Token, "upgrade/app", "pull", true)
 	assertTokenAction(t, token.Token, "upgrade/app", "push", true)
+	// The key predates access levels, so the migration must have kept it a
+	// registry credential.
+	found := false
+	for _, key := range api.accessKeys(t, writer.id) {
+		if key.Id.String() != writer.tokenID {
+			continue
+		}
+		found = true
+		if key.Access != openapi.Registry {
+			t.Fatalf("preserved writer access key has access %q after upgrade, want registry", key.Access)
+		}
+	}
+	if !found {
+		t.Fatal("preserved writer access key is missing from the upgraded key list")
+	}
 }
