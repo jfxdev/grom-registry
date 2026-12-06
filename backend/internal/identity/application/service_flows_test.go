@@ -292,10 +292,10 @@ func TestServiceAccountAPITokenLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "", nil); err == nil {
+	if _, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "", "", nil); err == nil {
 		t.Fatal("expected an empty token name to be rejected")
 	}
-	created, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", nil)
+	created, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestAuthenticateRegistryServiceAccountAndUnknownPrincipal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", nil)
+	created, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestAuthenticateAPITokenAcceptsServiceAccountAndViewerKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accountKey, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", nil)
+	accountKey, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestAuthenticateAPITokenRejectsUnusableKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", nil)
+		key, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -487,5 +487,40 @@ func TestAuthenticateAPITokenRejectsUnusableKeys(t *testing.T) {
 		if _, err := service.AuthenticateAPIToken(ctx, raw); !errors.Is(err, ErrUnauthenticated) {
 			t.Errorf("%s: expected ErrUnauthenticated, got %v", name, err)
 		}
+	}
+}
+
+func TestServiceAccountKeyAccessDefaultsToRegistryAndRejectsUnknownValues(t *testing.T) {
+	repository := newFakeRepository()
+	service := New(repository, time.Hour)
+	ctx := context.Background()
+	account, err := service.CreateServiceAccount(ctx, "CI", "ci", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Token.Access != constants.APITokenAccessRegistry {
+		t.Fatalf("default access = %q, want registry", created.Token.Access)
+	}
+	for _, access := range []string{"push", "Metadata", "registry "} {
+		if _, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "bad", access, nil); !errors.Is(err, ErrInvalidAccessKeyAccess) {
+			t.Fatalf("access %q: expected ErrInvalidAccessKeyAccess, got %v", access, err)
+		}
+	}
+	metadata, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "gateway", constants.APITokenAccessMetadata, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.AuthenticateRegistry(ctx, account.Username, metadata.Secret); !errors.Is(err, ErrRegistryAccessNotGranted) {
+		t.Fatalf("metadata key at registry: expected ErrRegistryAccessNotGranted, got %v", err)
+	}
+	if _, err := service.AuthenticateRegistry(ctx, "someone-else", metadata.Secret); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("a username mismatch must stay a plain authentication failure, got %v", err)
+	}
+	if _, err := service.AuthenticateAPIToken(ctx, metadata.Secret); err != nil {
+		t.Fatalf("metadata key at MCP: %v", err)
 	}
 }

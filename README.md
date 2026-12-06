@@ -59,7 +59,7 @@ web interface for access, images, and recovery.
 - Reader, Writer, and Admin roles.
 - Service accounts with reveal-once, revocable access keys.
 - Read-only MCP endpoint that lets AI agents browse registry metadata with an
-  existing access key.
+  existing access key, or with a metadata-only key that cannot pull or push.
 - Web management for users, projects, repositories, and policies.
 - Live-versus-historical repository inventory, safe image-index deletion
   previews, and manual retention runs.
@@ -189,6 +189,11 @@ claude mcp add --transport http grom https://grom.example.com/mcp \
 No tool changes anything, and there are no user, service-account, membership,
 policy, backup, audit, or settings tools. The endpoint is stateless, so it works
 behind the same reverse proxy as the rest of Grom.
+
+When the agent only needs to read, create the service-account key with
+**Metadata only** access (`"access": "metadata"` in the API). It sees the same
+projects through `/mcp`, but `/auth/token` refuses it, so it can never pull or
+push. Access is fixed when the key is created.
 
 ### Deployment profiles
 

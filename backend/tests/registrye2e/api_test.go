@@ -130,13 +130,32 @@ func (c *managementClient) createServicePrincipal(t *testing.T, name, username s
 
 func (c *managementClient) createAccessKey(t *testing.T, accountID, name string) (string, string) {
 	t.Helper()
+	return c.createAccessKeyWithAccess(t, accountID, name, nil)
+}
+
+func (c *managementClient) createAccessKeyWithAccess(
+	t *testing.T, accountID, name string, access *openapi.APITokenAccess,
+) (string, string) {
+	t.Helper()
 	var created openapi.CreatedToken
 	c.doJSON(t, http.MethodPost, "/api/v1/service-accounts/"+url.PathEscape(accountID)+"/tokens",
-		openapi.CreateServiceAccountTokenRequest{Name: name}, &created, http.StatusCreated)
+		openapi.CreateServiceAccountTokenRequest{Name: name, Access: access}, &created, http.StatusCreated)
 	if created.Secret == "" {
 		t.Fatal("management API returned an empty reveal-once access key")
 	}
+	// Releases before access levels omit the field, and the upgrade journey
+	// creates its key against one of them.
+	if access != nil && created.Token.Access != *access {
+		t.Fatalf("created access key has access %q, want %q", created.Token.Access, *access)
+	}
 	return created.Token.Id.String(), created.Secret
+}
+
+func (c *managementClient) accessKeys(t *testing.T, accountID string) []openapi.APIToken {
+	t.Helper()
+	var page openapi.APITokenPage
+	c.doJSON(t, http.MethodGet, "/api/v1/service-accounts/"+url.PathEscape(accountID)+"/tokens", nil, &page, http.StatusOK)
+	return page.Items
 }
 
 func (c *managementClient) setMembership(t *testing.T, project string, principal servicePrincipal, role openapi.ProjectRole) {

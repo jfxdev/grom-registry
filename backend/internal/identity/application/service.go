@@ -21,6 +21,10 @@ var (
 	ErrInvalidUserInput         = errors.New("email and username are required")
 	ErrInvalidPasswordReset     = errors.New("password reset link is invalid or expired")
 	ErrViewerPermissionRequired = errors.New("installation viewer permission required")
+	// ErrRegistryAccessNotGranted means a valid metadata-only access key was
+	// presented for a registry token exchange.
+	ErrRegistryAccessNotGranted = errors.New("access key is limited to metadata reads")
+	ErrInvalidAccessKeyAccess   = errors.New("access must be registry or metadata")
 )
 
 const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -384,7 +388,14 @@ func (s *Service) DisableServiceAccount(ctx context.Context, id foundation.ID) e
 	return s.repository.DisableServiceAccount(ctx, id)
 }
 
-func (s *Service) CreateServiceAccountAPIToken(ctx context.Context, serviceAccountID foundation.ID, name string, expiresAt *time.Time) (*CreatedToken, error) {
+func (s *Service) CreateServiceAccountAPIToken(ctx context.Context, serviceAccountID foundation.ID, name, access string, expiresAt *time.Time) (*CreatedToken, error) {
+	switch access {
+	case "":
+		access = constants.APITokenAccessRegistry
+	case constants.APITokenAccessRegistry, constants.APITokenAccessMetadata:
+	default:
+		return nil, ErrInvalidAccessKeyAccess
+	}
 	if _, err := s.repository.FindServiceAccountByID(ctx, serviceAccountID); err != nil {
 		return nil, err
 	}
@@ -404,7 +415,7 @@ func (s *Service) CreateServiceAccountAPIToken(ctx context.Context, serviceAccou
 	token := identity.APIToken{
 		ID: foundation.NewID(), PublicID: publicID, ServiceAccountID: serviceAccountID,
 		Principal: foundation.PrincipalRef{Kind: constants.PrincipalServiceAccount, ID: serviceAccountID},
-		Name:      strings.TrimSpace(name), SecretHash: hash,
+		Name:      strings.TrimSpace(name), Access: access, SecretHash: hash,
 		CreatedAt: now, ExpiresAt: expiresAt,
 	}
 	if token.Name == "" {
@@ -438,7 +449,7 @@ func (s *Service) CreateViewerRegistryToken(ctx context.Context, userID foundati
 	if err != nil {
 		return nil, err
 	}
-	token := identity.APIToken{ID: foundation.NewID(), PublicID: publicID, Principal: foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: userID}, Name: strings.TrimSpace(name), SecretHash: hash, CreatedAt: time.Now().UTC(), ExpiresAt: expiresAt}
+	token := identity.APIToken{ID: foundation.NewID(), PublicID: publicID, Principal: foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: userID}, Name: strings.TrimSpace(name), Access: constants.APITokenAccessRegistry, SecretHash: hash, CreatedAt: time.Now().UTC(), ExpiresAt: expiresAt}
 	if token.Name == "" {
 		return nil, fmt.Errorf("token name is required")
 	}
@@ -501,13 +512,17 @@ func (s *Service) AuthenticateRegistry(ctx context.Context, username, rawToken s
 	if err != nil || owner.username != username {
 		return foundation.PrincipalRef{}, ErrUnauthenticated
 	}
+	if owner.access != constants.APITokenAccessRegistry {
+		return foundation.PrincipalRef{}, ErrRegistryAccessNotGranted
+	}
 	_ = s.repository.TouchAPIToken(ctx, owner.tokenID)
 	return owner.principal, nil
 }
 
 // AuthenticateAPIToken authenticates an access key presented without a
 // registry username, as the MCP endpoint's bearer credential does. The token
-// still resolves only to an existing service account or installation viewer.
+// still resolves only to an existing service account or installation viewer,
+// and both registry and metadata keys are accepted.
 func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (foundation.PrincipalRef, error) {
 	owner, err := s.verifyAPIToken(ctx, rawToken)
 	if err != nil {
@@ -521,6 +536,7 @@ type apiTokenOwner struct {
 	tokenID   foundation.ID
 	principal foundation.PrincipalRef
 	username  string
+	access    string
 }
 
 func (s *Service) verifyAPIToken(ctx context.Context, rawToken string) (apiTokenOwner, error) {
@@ -542,13 +558,13 @@ func (s *Service) verifyAPIToken(ctx context.Context, rawToken string) (apiToken
 		if err != nil {
 			return apiTokenOwner{}, ErrUnauthenticated
 		}
-		return apiTokenOwner{tokenID: token.ID, principal: principal, username: account.Username}, nil
+		return apiTokenOwner{tokenID: token.ID, principal: principal, username: account.Username, access: token.Access}, nil
 	case constants.PrincipalUser:
 		user, err := s.repository.FindUserByID(ctx, principal.ID)
 		if err != nil || !user.SystemViewer {
 			return apiTokenOwner{}, ErrUnauthenticated
 		}
-		return apiTokenOwner{tokenID: token.ID, principal: principal, username: user.Username}, nil
+		return apiTokenOwner{tokenID: token.ID, principal: principal, username: user.Username, access: token.Access}, nil
 	default:
 		return apiTokenOwner{}, ErrUnauthenticated
 	}

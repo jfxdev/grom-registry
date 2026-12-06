@@ -387,8 +387,8 @@ func (r *Repository) CreateServiceAccountAPIToken(
 ) error {
 	model := &apiTokenModel{
 		ID: token.ID.String(), PublicID: token.PublicID, PrincipalKind: constants.PrincipalServiceAccount,
-		PrincipalID: token.ServiceAccountID.String(), Name: token.Name, SecretHash: token.SecretHash,
-		CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt,
+		PrincipalID: token.ServiceAccountID.String(), Name: token.Name, Access: token.Access,
+		SecretHash: token.SecretHash, CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt,
 	}
 	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// PostgreSQL serializes creators through a row lock. SQLite does not
@@ -445,8 +445,8 @@ func (r *Repository) CountActiveServiceAccountAPITokens(ctx context.Context, ser
 func (r *Repository) CreateViewerAPIToken(ctx context.Context, token *identity.APIToken) error {
 	result, err := r.db.NewInsert().Model(&apiTokenModel{
 		ID: token.ID.String(), PublicID: token.PublicID, PrincipalKind: constants.PrincipalUser,
-		PrincipalID: token.Principal.ID.String(), Name: token.Name, SecretHash: token.SecretHash,
-		CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt,
+		PrincipalID: token.Principal.ID.String(), Name: token.Name, Access: token.Access,
+		SecretHash: token.SecretHash, CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt,
 	}).On("CONFLICT DO NOTHING").Exec(ctx)
 	if err != nil {
 		return err
@@ -560,7 +560,7 @@ func toAPIToken(model *apiTokenModel) *identity.APIToken {
 	return &identity.APIToken{
 		ID: foundation.ID(model.ID), PublicID: model.PublicID, ServiceAccountID: foundation.ID(model.PrincipalID),
 		Principal: foundation.PrincipalRef{Kind: model.PrincipalKind, ID: foundation.ID(model.PrincipalID)},
-		Name:      model.Name, SecretHash: model.SecretHash,
+		Name:      model.Name, Access: model.Access, SecretHash: model.SecretHash,
 		CreatedAt: model.CreatedAt, ExpiresAt: model.ExpiresAt, LastUsedAt: model.LastUsedAt, RevokedAt: model.RevokedAt,
 	}
 }

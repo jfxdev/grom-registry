@@ -1077,6 +1077,13 @@ export interface components {
         };
         /** @enum {string} */
         PrincipalKind: "user" | "service_account";
+        /**
+         * @description What the access key authenticates. `registry` exchanges for registry
+         *     JWTs within the owner's project roles and also reads `/mcp`.
+         *     `metadata` reads `/mcp` only and is refused at `/auth/token`.
+         * @enum {string}
+         */
+        APITokenAccess: "registry" | "metadata";
         APIToken: {
             /** Format: uuid */
             id: string;
@@ -1084,6 +1091,7 @@ export interface components {
             /** Format: uuid */
             serviceAccountId: string;
             name: string;
+            access: components["schemas"]["APITokenAccess"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1095,6 +1103,11 @@ export interface components {
         };
         CreateServiceAccountTokenRequest: {
             name: string;
+            /**
+             * @description Fixed when the key is created.
+             * @default registry
+             */
+            access: components["schemas"]["APITokenAccess"];
             /** Format: date-time */
             expiresAt?: string | null;
         };
@@ -3239,6 +3252,7 @@ export const auditResourceKindValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const passwordResetDeliveryDeliveryValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PasswordResetDelivery"]["delivery"]> = ["email", "link"];
 export const passwordResetDeliveryFallbackReasonValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PasswordResetDelivery"]["fallbackReason"]> = ["smtp_delivery_failed"];
 export const principalKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PrincipalKind"]> = ["user", "service_account"];
+export const aPITokenAccessValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["APITokenAccess"]> = ["registry", "metadata"];
 export const projectModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Project"]["mode"]> = ["standard", "pull_through"];
 export const projectUpstreamValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Project"]["upstream"]> = ["dockerhub", "ghcr"];
 export const createProjectRequestModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreateProjectRequest"]["mode"]> = ["standard", "pull_through"];

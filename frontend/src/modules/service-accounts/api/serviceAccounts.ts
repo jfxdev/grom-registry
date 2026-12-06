@@ -1,5 +1,5 @@
 import { apiRequest } from '@/shared/api/client'
-import type { APITokenPage, CreatedToken, ServiceAccount, ServiceAccountPage, ServiceAccountStatus } from '@/shared/api/models'
+import type { APITokenAccess, APITokenPage, CreatedToken, ServiceAccount, ServiceAccountPage, ServiceAccountStatus } from '@/shared/api/models'
 
 export const serviceAccountKeys = {
   all: ['service-accounts'] as const,
@@ -20,7 +20,7 @@ export const disableServiceAccount = (id: string) =>
   apiRequest<void>(`/api/v1/service-accounts/${id}`, { method: 'DELETE' })
 export const listServiceAccountTokens = (serviceAccountId: string, cursor = '') =>
   apiRequest<APITokenPage>(`/api/v1/service-accounts/${serviceAccountId}/tokens${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`)
-export const createServiceAccountToken = (serviceAccountId: string, input: { name: string; expiresAt?: string | null }) =>
+export const createServiceAccountToken = (serviceAccountId: string, input: { name: string; access?: APITokenAccess; expiresAt?: string | null }) =>
   apiRequest<CreatedToken>(`/api/v1/service-accounts/${serviceAccountId}/tokens`, {
     method: 'POST',
     body: JSON.stringify(input),

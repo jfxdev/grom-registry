@@ -77,7 +77,7 @@ func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := identity.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", nil)
+	key, err := identity.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,5 +384,65 @@ func TestMCPContinuationCursorsFitForLongestAcceptedArguments(t *testing.T) {
 			}
 			arguments["cursor"] = artifacts.NextCursor
 		}
+	}
+}
+
+func TestMetadataAccessKeyReadsMCPButNeverTheRegistry(t *testing.T) {
+	stack := newMCPTestStack(t, 10)
+	ctx := context.Background()
+	// A Writer membership proves the refusal comes from the key, not the role.
+	account, err := stack.identity.CreateServiceAccount(ctx, "Metadata", "metadata-agent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.projects.SetMembership(ctx, stack.adminRef, true, "alpha", foundation.PrincipalRef{Kind: constants.PrincipalServiceAccount, ID: account.ID}, constants.RoleWriter); err != nil {
+		t.Fatal(err)
+	}
+	key, err := stack.identity.CreateServiceAccountAPIToken(ctx, account.ID, "gateway", constants.APITokenAccessMetadata, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.Token.Access != constants.APITokenAccessMetadata {
+		t.Fatalf("created key access = %q", key.Token.Access)
+	}
+
+	response := httptest.NewRecorder()
+	stack.server.Handler().ServeHTTP(response, mcpRequest(mcpInitialize, map[string]string{"Authorization": "Bearer " + key.Secret}))
+	if response.Code != http.StatusOK {
+		t.Fatalf("metadata key at /mcp: expected 200, got %d: %s", response.Code, response.Body.String())
+	}
+
+	exchange := func(username, secret string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "https://grom.example/auth/token?service=grom-registry&scope=repository:alpha/api:pull,push", nil)
+		request.RemoteAddr = "192.0.2.20:4000"
+		request.SetBasicAuth(username, secret)
+		response := httptest.NewRecorder()
+		stack.server.Handler().ServeHTTP(response, request)
+		return response
+	}
+	if response := exchange("metadata-agent", key.Secret); response.Code != http.StatusUnauthorized {
+		t.Fatalf("metadata key at /auth/token: expected 401, got %d: %s", response.Code, response.Body.String())
+	} else if strings.Contains(response.Body.String(), "metadata") {
+		t.Fatalf("refusal disclosed the key's access level: %s", response.Body.String())
+	}
+	// This stack has no registry token signer, so a registry key that passes
+	// authentication fails afterwards; only a 401 would mean it was refused.
+	if response := exchange("agent", stack.readerKey); response.Code == http.StatusUnauthorized {
+		t.Fatalf("registry key at /auth/token: expected success, got 401: %s", response.Body.String())
+	}
+
+	stack.audit.mu.Lock()
+	defer stack.audit.mu.Unlock()
+	refused := false
+	for _, event := range stack.audit.events {
+		if strings.Contains(event.MetadataJSON, "grm_") {
+			t.Fatalf("audit metadata leaked a credential: %s", event.MetadataJSON)
+		}
+		if event.Action == constants.AuditRegistryAuthFailed && strings.Contains(event.MetadataJSON, `"reason":"metadata_only_key"`) {
+			refused = true
+		}
+	}
+	if !refused {
+		t.Fatal("expected the metadata key refusal to be audited with its reason")
 	}
 }

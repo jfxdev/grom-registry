@@ -124,6 +124,19 @@ func dockerDigest(t *testing.T, target, output string) string {
 	return digest
 }
 
+func (d *dockerClient) loginDenied(t *testing.T, username string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	output, err := runCommand(ctx, d.root, d.environment(), strings.NewReader(d.credential+"\n"),
+		"docker", "login", "--username", username, "--password-stdin", d.registry)
+	output = strings.ReplaceAll(output, d.credential, "[REDACTED]")
+	if err == nil {
+		t.Fatalf("docker login as %s unexpectedly succeeded", username)
+	}
+	return bounded(output)
+}
+
 func (d *dockerClient) pullDenied(t *testing.T, target string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)

@@ -220,7 +220,7 @@ func runRepositoryPersistenceFlow(
 	); err != nil {
 		t.Fatal(err)
 	}
-	created, err := identityService.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", nil)
+	created, err := identityService.CreateServiceAccountAPIToken(ctx, account.ID, "pipeline", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,6 +239,29 @@ func runRepositoryPersistenceFlow(
 	}
 	if denied := projectService.AllowedActions(ctx, authenticated, "other/api", []string{constants.RegistryActionPull}); len(denied) != 0 {
 		t.Fatalf("expected cross-project access to be denied: %#v", denied)
+	}
+	metadataKey, err := identityService.CreateServiceAccountAPIToken(ctx, account.ID, "gateway", constants.APITokenAccessMetadata, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identityService.AuthenticateRegistry(ctx, account.Username, metadataKey.Secret); !errors.Is(err, identityapp.ErrRegistryAccessNotGranted) {
+		t.Fatalf("a metadata key must not authenticate for registry access despite the Writer role: %v", err)
+	}
+	if metadataPrincipal, err := identityService.AuthenticateAPIToken(ctx, metadataKey.Secret); err != nil || metadataPrincipal != principal {
+		t.Fatalf("a metadata key must authenticate for MCP reads: %#v, %v", metadataPrincipal, err)
+	}
+	tokens, err = identityService.ListServiceAccountAPITokens(ctx, account.ID)
+	if err != nil || len(tokens) != 2 {
+		t.Fatalf("list service account tokens: %#v, %v", tokens, err)
+	}
+	for _, token := range tokens {
+		want := constants.APITokenAccessRegistry
+		if token.ID == metadataKey.Token.ID {
+			want = constants.APITokenAccessMetadata
+		}
+		if token.Access != want {
+			t.Fatalf("token %s access = %q, want %q", token.Name, token.Access, want)
+		}
 	}
 	repository, err := repositoryService.Create(ctx, project.ID, "api", "Payments API", []registrydomain.Policy{{
 		Type: constants.RepositoryPolicyTagProtection, Enabled: true, TagPatterns: []string{"prod"},

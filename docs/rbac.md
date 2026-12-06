@@ -127,7 +127,18 @@ membership. Disabling it blocks the next registry authentication.
 Every access key belongs to one service account. Its secret uses the form
 grm_<public-id>_<secret>, is shown once, and cannot be retrieved later. An
 account can have no more than three active keys; expired or revoked keys no
-longer count toward that limit. Revocation and expiry are checked at the next
+longer count toward that limit.
+
+Each key has an access level, chosen when it is created and never changed
+afterwards. A `registry` key, the default and the only kind that existed
+before, exchanges for registry JWTs within the account's project roles and
+also authenticates `/mcp`. A `metadata` key authenticates `/mcp` only: the
+token endpoint refuses it with the same `401` as an invalid credential, even
+when the account is a Writer or Admin, and records the attempt as a failed
+registry authentication with reason `metadata_only_key`. Use a metadata key
+for an agent or gateway that must read tags and digests but must never pull
+or push. Keys that existed before access levels were introduced keep
+`registry`. Viewer profile tokens are always `registry` (pull-only). Revocation and expiry are checked at the next
 token exchange or MCP request, and successful authentication updates last use.
 To keep stateless MCP clients cheap, Grom remembers a successful Argon2id key
 verification in process memory for up to 60 seconds (at most 1,024 keys). The
@@ -198,6 +209,9 @@ installation Viewer.
   presets are static recommendations and visible to any authenticated key.
 - No tool mutates state. MCP access never grants a registry action; a Viewer
   token remains pull-only at `/auth/token`.
+- Both access levels authenticate `/mcp`. A `metadata` service-account key is
+  the credential to give a client that should only read: what it sees is the
+  same, but it cannot be exchanged for a registry token.
 
 Missing or invalid MCP credentials are audited as `identity.registry_auth_failed`
 with `channel: mcp`, never including the presented key. MCP and `/auth/token`
