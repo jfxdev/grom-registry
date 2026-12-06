@@ -125,6 +125,11 @@ registry token. The HTTP layer authenticates it through Identity, shares the
 web session cookie. GET and DELETE return 405 because no session or stream is
 kept.
 
+Service-account keys carry an access level. `registry` keys authenticate both
+`/auth/token` and `/mcp`; `metadata` keys authenticate `/mcp` only, and
+Identity refuses them for the registry token exchange regardless of project
+role.
+
 The transport adapter in `backend/internal/mcp` registers only read-only
 tools: projects, repositories, tags, inventoried artifacts, a digest lookup,
 OCI referrers of a digest, built-in policy presets, lifecycle runs, and manual

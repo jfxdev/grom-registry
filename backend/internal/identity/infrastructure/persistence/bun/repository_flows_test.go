@@ -267,7 +267,7 @@ func TestViewerAPITokenLifecycle(t *testing.T) {
 		token := &identity.APIToken{
 			ID: foundation.NewID(), PublicID: "public-" + user.ID.String(),
 			Principal: foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: user.ID},
-			Name:      "local pull", SecretHash: "secret-hash", CreatedAt: now,
+			Name:      "local pull", Access: constants.APITokenAccessRegistry, SecretHash: "secret-hash", CreatedAt: now,
 		}
 		if err := repository.CreateViewerAPIToken(ctx, token); err != nil {
 			t.Fatal(err)
@@ -276,7 +276,7 @@ func TestViewerAPITokenLifecycle(t *testing.T) {
 		duplicate := &identity.APIToken{
 			ID: foundation.NewID(), PublicID: "public-2-" + user.ID.String(),
 			Principal: foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: user.ID},
-			Name:      "second token", SecretHash: "secret-hash-2", CreatedAt: now,
+			Name:      "second token", Access: constants.APITokenAccessRegistry, SecretHash: "secret-hash-2", CreatedAt: now,
 		}
 		if err := repository.CreateViewerAPIToken(ctx, duplicate); !errors.Is(err, identity.ErrViewerRegistryTokenAlreadyExists) {
 			t.Fatalf("expected ErrViewerRegistryTokenAlreadyExists for a second active token, got %v", err)
@@ -309,7 +309,7 @@ func TestViewerAPITokenLifecycle(t *testing.T) {
 		if err := repository.CreateViewerAPIToken(ctx, &identity.APIToken{
 			ID: foundation.NewID(), PublicID: "public-3-" + user.ID.String(),
 			Principal: foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: user.ID},
-			Name:      "third token", SecretHash: "secret-hash-3", CreatedAt: now,
+			Name:      "third token", Access: constants.APITokenAccessRegistry, SecretHash: "secret-hash-3", CreatedAt: now,
 		}); err != nil {
 			t.Fatalf("expected creating a new viewer token after revocation to succeed, got %v", err)
 		}
@@ -331,7 +331,7 @@ func TestServiceAccountAPITokenListingAndRevocation(t *testing.T) {
 		now := time.Now().UTC()
 		token := &identity.APIToken{
 			ID: foundation.NewID(), PublicID: "public-" + id.String(), ServiceAccountID: id,
-			Name: "pipeline", SecretHash: "secret-hash", CreatedAt: now,
+			Name: "pipeline", Access: constants.APITokenAccessRegistry, SecretHash: "secret-hash", CreatedAt: now,
 		}
 		if err := repository.CreateServiceAccountAPIToken(ctx, token, now, constants.MaxActiveServiceAccountAccessKeys); err != nil {
 			t.Fatal(err)

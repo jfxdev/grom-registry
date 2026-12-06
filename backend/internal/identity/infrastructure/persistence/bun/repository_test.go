@@ -42,7 +42,7 @@ func TestCountActiveServiceAccountAPITokens(t *testing.T) {
 			_, err := db.NewInsert().Model(&apiTokenModel{
 				ID: foundation.NewID().String(), PublicID: foundation.NewID().String(),
 				PrincipalKind: constants.PrincipalServiceAccount, PrincipalID: principalID.String(),
-				Name: "key", SecretHash: "hash", CreatedAt: now, RevokedAt: revokedAt, ExpiresAt: expiresAt,
+				Name: "key", Access: constants.APITokenAccessRegistry, SecretHash: "hash", CreatedAt: now, RevokedAt: revokedAt, ExpiresAt: expiresAt,
 			}).Exec(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -85,7 +85,7 @@ func TestCreateServiceAccountAPITokenLimitIsAtomicAcrossServices(t *testing.T) {
 			_, _ = db.NewDelete().Model((*serviceAccountModel)(nil)).Where("id = ?", account.ID.String()).Exec(context.Background())
 		})
 		for index := 0; index < constants.MaxActiveServiceAccountAccessKeys-1; index++ {
-			token := &identity.APIToken{ID: foundation.NewID(), PublicID: foundation.NewID().String(), ServiceAccountID: account.ID, Name: "existing", SecretHash: "hash", CreatedAt: now}
+			token := &identity.APIToken{ID: foundation.NewID(), PublicID: foundation.NewID().String(), ServiceAccountID: account.ID, Name: "existing", Access: constants.APITokenAccessRegistry, SecretHash: "hash", CreatedAt: now}
 			if err := repository.CreateServiceAccountAPIToken(ctx, token, now, constants.MaxActiveServiceAccountAccessKeys); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +97,7 @@ func TestCreateServiceAccountAPITokenLimitIsAtomicAcrossServices(t *testing.T) {
 		results := make(chan error, len(services))
 		for index, service := range services {
 			go func(index int, service *identityapp.Service) {
-				_, err := service.CreateServiceAccountAPIToken(ctx, account.ID, fmt.Sprintf("candidate-%d", index), nil)
+				_, err := service.CreateServiceAccountAPIToken(ctx, account.ID, fmt.Sprintf("candidate-%d", index), "", nil)
 				results <- err
 			}(index, service)
 		}

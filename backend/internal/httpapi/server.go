@@ -1034,13 +1034,14 @@ func (s *Server) createServiceAccountToken(w http.ResponseWriter, r *http.Reques
 	}
 	var input struct {
 		Name      string     `json:"name"`
+		Access    string     `json:"access"`
 		ExpiresAt *time.Time `json:"expiresAt"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
 	}
 	created, err := s.identity.CreateServiceAccountAPIToken(
-		r.Context(), foundation.ID(chi.URLParam(r, "id")), input.Name, input.ExpiresAt,
+		r.Context(), foundation.ID(chi.URLParam(r, "id")), input.Name, input.Access, input.ExpiresAt,
 	)
 	if err != nil {
 		if errors.Is(err, identitydomain.ErrServiceAccountAccessKeyLimit) {
@@ -1050,7 +1051,7 @@ func (s *Server) createServiceAccountToken(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, http.StatusBadRequest, "invalid_token", err.Error())
 		return
 	}
-	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditAccessKeyCreated, constants.AuditResourceServiceAccount, foundation.ID(chi.URLParam(r, "id")), map[string]any{"tokenId": created.Token.ID, "expiresAt": created.Token.ExpiresAt})
+	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditAccessKeyCreated, constants.AuditResourceServiceAccount, foundation.ID(chi.URLParam(r, "id")), map[string]any{"tokenId": created.Token.ID, "access": created.Token.Access, "expiresAt": created.Token.ExpiresAt})
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -2016,8 +2017,12 @@ func (s *Server) exchangeRegistryToken(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, err := s.identity.AuthenticateRegistry(r.Context(), username, rawToken)
 	if err != nil {
+		reason := "invalid_credentials"
+		if errors.Is(err, identityapp.ErrRegistryAccessNotGranted) {
+			reason = "metadata_only_key"
+		}
 		s.registryLimiter.failure(limiterKey, time.Now())
-		_ = s.recordAudit(r, anonymousPrincipal(), constants.AuditRegistryAuthFailed, constants.AuditResourceAuthentication, "", map[string]any{"reason": "invalid_credentials", "username": username})
+		_ = s.recordAudit(r, anonymousPrincipal(), constants.AuditRegistryAuthFailed, constants.AuditResourceAuthentication, "", map[string]any{"reason": reason, "username": username})
 		w.Header().Set("WWW-Authenticate", `Basic realm="Grom Registry"`)
 		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "Invalid registry credentials")
 		return

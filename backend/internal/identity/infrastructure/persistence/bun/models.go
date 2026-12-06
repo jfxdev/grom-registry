@@ -35,6 +35,7 @@ type apiTokenModel struct {
 	PrincipalKind string     `bun:"principal_kind,notnull"`
 	PrincipalID   string     `bun:"principal_id,notnull"`
 	Name          string     `bun:"name,notnull"`
+	Access        string     `bun:"access,notnull"`
 	SecretHash    string     `bun:"secret_hash,notnull"`
 	CreatedAt     time.Time  `bun:"created_at,notnull"`
 	ExpiresAt     *time.Time `bun:"expires_at"`

@@ -28,7 +28,7 @@ func TestAPIKeyVerificationCacheSkipsRepeatedArgon2ButKeepsRevocationImmediate(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", nil)
+	key, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestAPIKeyVerificationCacheRejectsDisabledOwnerWithinTTL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", nil)
+	key, err := service.CreateServiceAccountAPIToken(ctx, account.ID, "mcp", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

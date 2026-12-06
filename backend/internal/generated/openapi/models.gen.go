@@ -9,6 +9,24 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for APITokenAccess.
+const (
+	Metadata APITokenAccess = "metadata"
+	Registry APITokenAccess = "registry"
+)
+
+// Valid indicates whether the value is a known member of the APITokenAccess enum.
+func (e APITokenAccess) Valid() bool {
+	switch e {
+	case Metadata:
+		return true
+	case Registry:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AccountedStorageUsageStatus.
 const (
 	AccountedStorageUsageStatusPending     AccountedStorageUsageStatus = "pending"
@@ -983,6 +1001,10 @@ func (e ListServiceAccountsParamsStatus) Valid() bool {
 
 // APIToken defines model for APIToken.
 type APIToken struct {
+	// Access What the access key authenticates. `registry` exchanges for registry
+	// JWTs within the owner's project roles and also reads `/mcp`.
+	// `metadata` reads `/mcp` only and is refused at `/auth/token`.
+	Access           APITokenAccess     `json:"access"`
 	CreatedAt        time.Time          `json:"createdAt"`
 	ExpiresAt        *time.Time         `json:"expiresAt,omitempty"`
 	Id               openapi_types.UUID `json:"id"`
@@ -992,6 +1014,11 @@ type APIToken struct {
 	RevokedAt        *time.Time         `json:"revokedAt,omitempty"`
 	ServiceAccountId openapi_types.UUID `json:"serviceAccountId"`
 }
+
+// APITokenAccess What the access key authenticates. `registry` exchanges for registry
+// JWTs within the owner's project roles and also reads `/mcp`.
+// `metadata` reads `/mcp` only and is refused at `/auth/token`.
+type APITokenAccess string
 
 // APITokenPage defines model for APITokenPage.
 type APITokenPage struct {
@@ -1199,8 +1226,10 @@ type CreateServiceAccountRequest struct {
 
 // CreateServiceAccountTokenRequest defines model for CreateServiceAccountTokenRequest.
 type CreateServiceAccountTokenRequest struct {
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	Name      string     `json:"name"`
+	// Access Fixed when the key is created.
+	Access    *APITokenAccess `json:"access,omitempty"`
+	ExpiresAt *time.Time      `json:"expiresAt,omitempty"`
+	Name      string          `json:"name"`
 }
 
 // CreateUserRequest defines model for CreateUserRequest.

@@ -130,11 +130,25 @@ func (c *managementClient) createServicePrincipal(t *testing.T, name, username s
 
 func (c *managementClient) createAccessKey(t *testing.T, accountID, name string) (string, string) {
 	t.Helper()
+	return c.createAccessKeyWithAccess(t, accountID, name, nil)
+}
+
+func (c *managementClient) createAccessKeyWithAccess(
+	t *testing.T, accountID, name string, access *openapi.APITokenAccess,
+) (string, string) {
+	t.Helper()
 	var created openapi.CreatedToken
 	c.doJSON(t, http.MethodPost, "/api/v1/service-accounts/"+url.PathEscape(accountID)+"/tokens",
-		openapi.CreateServiceAccountTokenRequest{Name: name}, &created, http.StatusCreated)
+		openapi.CreateServiceAccountTokenRequest{Name: name, Access: access}, &created, http.StatusCreated)
 	if created.Secret == "" {
 		t.Fatal("management API returned an empty reveal-once access key")
+	}
+	want := openapi.Registry
+	if access != nil {
+		want = *access
+	}
+	if created.Token.Access != want {
+		t.Fatalf("created access key has access %q, want %q", created.Token.Access, want)
 	}
 	return created.Token.Id.String(), created.Secret
 }

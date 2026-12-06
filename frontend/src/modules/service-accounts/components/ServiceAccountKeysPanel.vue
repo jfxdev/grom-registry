@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { APIError } from '@/shared/api/client'
-import type { ServiceAccount } from '@/shared/api/models'
+import type { APITokenAccess, ServiceAccount } from '@/shared/api/models'
 import { Badge } from '@/shared/components/ui/badge'
 import { Button } from '@/shared/components/ui/button'
 import { Calendar } from '@/shared/components/ui/calendar'
@@ -31,6 +31,7 @@ const keys = useQuery({
 const keyDialogOpen = ref(false)
 const keyDialogTrigger = ref<globalThis.HTMLElement | null>(null)
 const name = ref('')
+const access = ref<APITokenAccess>('registry')
 const expiresAt = ref<DateValue>()
 const error = ref('')
 const revealedSecret = ref('')
@@ -48,6 +49,7 @@ onUnmounted(() => window.clearInterval(currentTimeTimer))
 const create = useMutation({
   mutationFn: () => createServiceAccountToken(props.account.id, {
     name: name.value,
+    access: access.value,
     expiresAt: expiresAt.value ? new Date(expiresAt.value.year, expiresAt.value.month - 1, expiresAt.value.day, 23, 59, 59, 999).toISOString() : null,
   }),
   onSuccess: async (created) => {
@@ -68,6 +70,7 @@ function openKeyDialog(event: globalThis.MouseEvent) {
 function closeKeyDialog() {
   keyDialogOpen.value = false
   name.value = ''
+  access.value = 'registry'
   expiresAt.value = undefined
   error.value = ''
 }
@@ -107,7 +110,7 @@ function closeSecret() {
     <div class="keys-header">
       <div>
         <h3 class="text-sm font-semibold">Access keys</h3>
-        <p class="mt-1 text-xs text-muted-foreground">Use <strong>{{ account.username }}</strong> as the registry username and a key as the password. It works with Docker, ORAS, Helm and any other OCI client.</p>
+        <p class="mt-1 text-xs text-muted-foreground">Use <strong>{{ account.username }}</strong> as the registry username and a key as the password. It works with Docker, ORAS, Helm and any other OCI client. Metadata-only keys work only as an MCP bearer token.</p>
       </div>
       <Button size="sm" :disabled="!canCreateKey" @click="openKeyDialog($event)"><Plus :size="15" /> New key</Button>
     </div>
@@ -144,6 +147,7 @@ function closeSecret() {
           <p class="mt-1 font-mono text-xs text-muted-foreground">grm_{{ token.publicId }}_••••••••</p>
         </div>
         <div class="key-meta">
+          <Badge v-if="token.access === 'metadata'">Metadata only</Badge>
           <Badge :tone="token.revokedAt || (token.expiresAt && new Date(token.expiresAt).getTime() <= currentTime) ? undefined : 'success'">
             {{ token.revokedAt ? 'Revoked' : token.expiresAt && new Date(token.expiresAt).getTime() <= currentTime ? 'Expired' : 'Active' }}
           </Badge>
@@ -189,6 +193,24 @@ function closeSecret() {
           Key name
           <Input v-model="name" required autofocus placeholder="Production pipeline" />
         </label>
+        <fieldset class="field-label key-access-field">
+          <legend>Access</legend>
+          <label class="key-access-option">
+            <input v-model="access" type="radio" name="key-access" value="registry" />
+            <span>
+              <span class="text-sm font-medium">Registry</span>
+              <span class="block text-xs text-muted-foreground">Pull and push within the account's project roles, and read metadata over MCP.</span>
+            </span>
+          </label>
+          <label class="key-access-option">
+            <input v-model="access" type="radio" name="key-access" value="metadata" />
+            <span>
+              <span class="text-sm font-medium">Metadata only</span>
+              <span class="block text-xs text-muted-foreground">Read projects, tags and digests over MCP. The registry refuses this key, so it can never pull or push.</span>
+            </span>
+          </label>
+          <span class="text-xs text-muted-foreground">Access cannot be changed after the key is created.</span>
+        </fieldset>
         <div class="field-label key-expiration-field">
           <span>Expiration <span class="text-muted-foreground">(optional)</span></span>
           <Calendar v-model="expiresAt" :default-placeholder="calendarPlaceholder" :min-value="calendarPlaceholder" />
@@ -235,6 +257,33 @@ function closeSecret() {
 }
 
 .key-expiration-field { display: grid; gap: .55rem; }
+
+.key-access-field {
+  display: grid;
+  gap: .55rem;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.key-access-option {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  padding: .6rem .75rem;
+  cursor: pointer;
+}
+
+.key-access-option:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.key-access-option input {
+  margin-top: .2rem;
+  accent-color: var(--accent);
+}
 
 .secret-reveal {
   border-color: color-mix(in srgb, var(--warning) 38%, transparent);

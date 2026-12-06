@@ -40,6 +40,7 @@ type APIToken struct {
 	ServiceAccountID foundation.ID           `json:"serviceAccountId"`
 	Principal        foundation.PrincipalRef `json:"-"`
 	Name             string                  `json:"name"`
+	Access           string                  `json:"access"`
 	SecretHash       string                  `json:"-"`
 	CreatedAt        time.Time               `json:"createdAt"`
 	ExpiresAt        *time.Time              `json:"expiresAt,omitempty"`

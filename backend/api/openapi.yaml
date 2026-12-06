@@ -2164,9 +2164,16 @@ components:
     PrincipalKind:
       type: string
       enum: [user, service_account]
+    APITokenAccess:
+      type: string
+      enum: [registry, metadata]
+      description: |
+        What the access key authenticates. `registry` exchanges for registry
+        JWTs within the owner's project roles and also reads `/mcp`.
+        `metadata` reads `/mcp` only and is refused at `/auth/token`.
     APIToken:
       type: object
-      required: [id, publicId, serviceAccountId, name, createdAt]
+      required: [id, publicId, serviceAccountId, name, access, createdAt]
       properties:
         id:
           type: string
@@ -2178,6 +2185,8 @@ components:
           format: uuid
         name:
           type: string
+        access:
+          $ref: "#/components/schemas/APITokenAccess"
         createdAt:
           type: string
           format: date-time
@@ -2200,6 +2209,11 @@ components:
         name:
           type: string
           maxLength: 120
+        access:
+          allOf:
+            - $ref: "#/components/schemas/APITokenAccess"
+          default: registry
+          description: Fixed when the key is created.
         expiresAt:
           type: string
           format: date-time

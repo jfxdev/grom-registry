@@ -289,7 +289,7 @@ func TestCreateServiceAccountAPITokenRejectsFourthActiveKey(t *testing.T) {
 	account := &identity.ServiceAccount{ID: foundation.NewID()}
 	repository := &serviceAccountTokenRepository{account: account, activeCount: constants.MaxActiveServiceAccountAccessKeys}
 
-	created, err := New(repository, time.Hour).CreateServiceAccountAPIToken(context.Background(), account.ID, "pipeline", nil)
+	created, err := New(repository, time.Hour).CreateServiceAccountAPIToken(context.Background(), account.ID, "pipeline", "", nil)
 
 	if !errors.Is(err, identity.ErrServiceAccountAccessKeyLimit) {
 		t.Fatalf("expected access-key limit error, got %v", err)

@@ -158,6 +158,21 @@ func TestRegistryJourney(t *testing.T) {
 
 		crossProjectPush := betaDocker.tag(t, variantA, "alpha/forbidden", "v1")
 		assertRegistryDenied(t, betaDocker.pushDenied(t, crossProjectPush))
+
+		// A metadata-only key of the same Writer account must never reach the
+		// registry, through Docker or a direct token exchange.
+		metadataAccess := openapi.Metadata
+		_, metadataSecret := api.createAccessKeyWithAccess(t, writer.id, "registry-e2e-metadata", &metadataAccess)
+		metadataDocker := newDockerClient(t, stack, servicePrincipal{id: writer.id, username: writer.username, secret: metadataSecret}, &localTags)
+		if class := registryDenialClass(metadataDocker.loginDenied(t, writer.username)); class != "unauthorized" {
+			t.Fatalf("metadata key docker login: expected an unauthorized denial, got %q", class)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+		defer cancel()
+		if _, status, err := api.exchangeToken(ctx, writer.username, metadataSecret, "alpha/app"); err == nil ||
+			status != http.StatusUnauthorized {
+			t.Fatalf("metadata key token exchange: status=%d error=%v", status, err)
+		}
 	}) {
 		return
 	}
