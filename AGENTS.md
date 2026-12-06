@@ -56,7 +56,13 @@ and `source-map-js`. `minimatch` is forced to the 11.x line because no patched
 patched version on its own.
 The runtime `grom` account is fixed at UID 100 and GID 101. Keep the Dockerfile,
 restored-volume ownership, and backup-agent socket group aligned; changing these
-IDs requires an explicit volume-ownership migration.
+IDs requires an explicit volume-ownership migration. Both runtime stages create
+the account before `apk upgrade`: busybox 1.37.0-r32 adds a `klogd` system
+account on the next free IDs, which on a bare Alpine 3.24 base are 100/101, so
+upgrading or installing first makes `addgroup -g 101` fail. The
+`registry-maintenance` stage keeps the `bin/registry` binary from the upstream
+`registry:3` image; its Go dependencies, such as `golang.org/x/net`, are only
+updated by a newer upstream Distribution image.
 
 `make test-registry-e2e`, `make test-pull-through-e2e`, and `make test-admin-e2e`
 require an accessible Docker daemon and Docker Compose. The pull-through journey
