@@ -20,6 +20,7 @@ type Repository struct {
 	ProfileNeedsReview bool                             `json:"profileNeedsReview"`
 	PolicyVersion      int                              `json:"policyVersion"`
 	Policies           []Policy                         `json:"policies"`
+	RetentionSchedule  RetentionSchedule                `json:"retentionSchedule"`
 	AccountedUsage     foundation.AccountedStorageUsage `json:"accountedUsage"`
 	CreatedAt          time.Time                        `json:"createdAt"`
 	UpdatedAt          time.Time                        `json:"updatedAt"`
@@ -38,6 +39,15 @@ type RepositorySearchResult struct {
 	Status      string        `json:"status"`
 	CreatedAt   time.Time     `json:"createdAt"`
 	UpdatedAt   time.Time     `json:"updatedAt"`
+}
+
+// RetentionSchedule opts a repository into unattended retention execution in
+// the installation's maintenance window. It is versioned with the policy set,
+// so a scheduled run never executes against a configuration that changed
+// after its evaluation.
+type RetentionSchedule struct {
+	Enabled            bool `json:"enabled"`
+	MaxDeletionsPerRun int  `json:"maxDeletionsPerRun"`
 }
 
 type Policy struct {
@@ -193,6 +203,7 @@ type LifecycleRun struct {
 	Repository   string             `json:"repository"`
 	ActorID      foundation.ID      `json:"actorId"`
 	Reason       string             `json:"reason"`
+	Trigger      string             `json:"trigger"`
 	Status       string             `json:"status"`
 	StartedAt    time.Time          `json:"startedAt"`
 	CompletedAt  *time.Time         `json:"completedAt,omitempty"`

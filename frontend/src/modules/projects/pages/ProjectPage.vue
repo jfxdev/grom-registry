@@ -32,7 +32,7 @@ import { DangerZone } from '@/shared/components/ui/danger-zone'
 import { Dialog } from '@/shared/components/ui/dialog'
 import { Input } from '@/shared/components/ui/input'
 import { PrincipalTypeBadge } from '@/shared/components/ui/principal-type-badge'
-import { ArtifactPushBanner } from '@/shared/components/registry'
+import { ArtifactPushBanner, AutomationScheduleSummary } from '@/shared/components/registry'
 import { PaginationControls } from '@/shared/components/ui/pagination'
 import { Select } from '@/shared/components/ui/select'
 import { artifactKindLabel, artifactPullCommand, repositoryProfileLabel, ROUTES } from '@/shared/constants'
@@ -49,6 +49,7 @@ import {
 	deleteProject,
 	getRepository,
 	getProject,
+  getRetentionAutomation,
   listArtifactDeletions,
   listMembers,
   listRepositories,
@@ -174,6 +175,13 @@ const lifecycleHistory = useQuery({
   queryKey: computed(() => [...registryKeys.lifecycleRuns(slug.value, selectedRepository.value?.name ?? ''), lifecyclePagination.cursor.value]),
   queryFn: () => listLifecycleRuns(slug.value, selectedRepository.value!.name, lifecyclePagination.cursor.value),
   enabled: computed(() => canManage.value && selectedRepository.value !== null),
+})
+const retentionAutomation = useQuery({
+  queryKey: computed(() => projectKeys.retentionAutomation(slug.value, selectedRepository.value?.id ?? '')),
+  queryFn: () => getRetentionAutomation(slug.value, selectedRepository.value!.id),
+  enabled: computed(() => canManage.value && selectedRepository.value !== null),
+  // Unattended runs change this status while the page stays open.
+  refetchInterval: 60_000,
 })
 const inventory = useQuery({
   queryKey: computed(() => [...registryKeys.inventory(slug.value, selectedRepository.value?.name ?? ''), tagSearchQuery.value.trim(), inventoryPagination.cursor.value]),
@@ -401,10 +409,12 @@ async function policiesSaved(policySet: RepositoryPolicySet) {
       ...selectedRepository.value,
       policyVersion: policySet.version,
       policies: policySet.policies,
+      retentionSchedule: policySet.retentionSchedule,
     }
   }
   policyModal.value = false
   await queryClient.invalidateQueries({ queryKey: projectKeys.repositories(slug.value) })
+  await queryClient.invalidateQueries({ queryKey: projectKeys.retentionAutomation(slug.value, policySet.repositoryId) })
 }
 
 async function copyCommand(command: string, key: string) {
@@ -1031,6 +1041,18 @@ function policySummary(policy: Repository['policies'][number]) {
               <p class="mt-1 text-xs text-muted-foreground">{{ policySummary(policy) }}</p>
             </li>
           </ul>
+          <div v-if="canManage && retentionAutomation.data.value" class="retention-automation">
+            <AutomationScheduleSummary
+              :schedule="{ ...retentionAutomation.data.value.schedule, enabled: retentionAutomation.data.value.schedule.enabled && retentionAutomation.data.value.retentionSchedule.enabled }"
+              label="Scheduled retention"
+              :disabled-hint="!retentionAutomation.data.value.schedule.enabled
+                ? 'Scheduled retention is turned off for this installation (GROM_SCHEDULED_RETENTION_ENABLED).'
+                : 'Not enabled for this repository. Turn it on in Manage policies.'"
+            />
+            <p v-if="retentionAutomation.data.value.retentionSchedule.enabled" class="mt-1 text-xs text-muted-foreground">
+              Up to {{ retentionAutomation.data.value.effectiveMaxDeletionsPerRun }} digests per run, oldest first.
+            </p>
+          </div>
         </div>
       </section>
 
@@ -1088,7 +1110,7 @@ function policySummary(policy: Repository['policies'][number]) {
           />
           <Card v-for="run in pageItems(lifecycleHistory.data.value)" :key="run.id" class="p-3">
             <div class="flex items-center justify-between gap-3">
-              <span class="text-xs">Lifecycle · {{ run.items.length }} candidates</span>
+              <span class="text-xs">{{ run.trigger === 'scheduled' ? 'Scheduled lifecycle' : 'Lifecycle' }} · {{ run.items.length }} candidates</span>
               <Badge :tone="run.status === 'completed' ? 'success' : run.status === 'failed' ? 'danger' : 'warning'">{{ run.status }}</Badge>
             </div>
             <p class="mt-1 text-xs text-muted-foreground">{{ new Date(run.startedAt).toLocaleString() }} · {{ run.reason }}</p>
@@ -1360,6 +1382,12 @@ function policySummary(policy: Repository['policies'][number]) {
 </template>
 
 <style scoped>
+.retention-automation {
+  margin-top: .85rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--border);
+}
+
 .settings-members {
   border-top: 1px solid var(--border);
   padding-top: 1rem;

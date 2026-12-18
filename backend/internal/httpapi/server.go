@@ -28,6 +28,7 @@ import (
 	"github.com/jfxdev/grom/backend/internal/foundation"
 	identityapp "github.com/jfxdev/grom/backend/internal/identity/application"
 	identitydomain "github.com/jfxdev/grom/backend/internal/identity/domain"
+	"github.com/jfxdev/grom/backend/internal/platform/automation"
 	platformbackup "github.com/jfxdev/grom/backend/internal/platform/backup"
 	platformdiagnostics "github.com/jfxdev/grom/backend/internal/platform/diagnostics"
 	"github.com/jfxdev/grom/backend/internal/platform/maintenance"
@@ -67,6 +68,8 @@ type Server struct {
 	registryMaintenance *registrymaintenance.Client
 	diagnostics         *platformdiagnostics.Service
 	passwordResetMailer identityapp.PasswordResetMailer
+	automation          *automation.Scheduler
+	garbageCollector    *automation.GarbageCollector
 	mcpHandler          http.Handler
 }
 
@@ -81,6 +84,10 @@ type OperationalOptions struct {
 	PasswordResetMailer identityapp.PasswordResetMailer
 	// Version is reported to MCP clients as the server implementation version.
 	Version string
+	// Automation reports background maintenance schedules; GarbageCollector is
+	// the shared manual and scheduled collection path. Both may be nil.
+	Automation       *automation.Scheduler
+	GarbageCollector *automation.GarbageCollector
 }
 
 func New(
@@ -131,6 +138,8 @@ func New(
 		registryMaintenance: operationalOptions.RegistryMaintenance,
 		diagnostics:         operationalOptions.Diagnostics,
 		passwordResetMailer: operationalOptions.PasswordResetMailer,
+		automation:          operationalOptions.Automation,
+		garbageCollector:    operationalOptions.GarbageCollector,
 	}
 	if server.maintenance == nil {
 		server.maintenance = maintenance.New()
@@ -184,6 +193,7 @@ func (s *Server) routes() chi.Router {
 			protected.Get("/me", s.currentUser)
 			protected.Get("/settings/status", s.getInstallationStatus)
 			protected.Get("/settings/diagnostics", s.getInstallationDiagnostics)
+			protected.Get("/garbage-collections", s.getGarbageCollectionOverview)
 			protected.Post("/garbage-collections", s.runGarbageCollection)
 			protected.Put("/me/password", s.changeCurrentUserPassword)
 			protected.Get("/me/registry-tokens", s.listViewerRegistryTokens)
@@ -223,6 +233,7 @@ func (s *Server) routes() chi.Router {
 			protected.Delete("/projects/{project}/repositories/{repositoryId}", s.removeRepository)
 			protected.Get("/projects/{project}/repositories/{repositoryId}/policies", s.getRepositoryPolicies)
 			protected.Put("/projects/{project}/repositories/{repositoryId}/policies", s.replaceRepositoryPolicies)
+			protected.Get("/projects/{project}/repositories/{repositoryId}/retention-automation", s.getRetentionAutomation)
 			protected.Get("/projects/{project}/repository-tags", s.listTags)
 			protected.Post("/projects/{project}/artifact-deletion-previews", s.previewArtifactDeletion)
 			protected.Get("/projects/{project}/artifact-deletions", s.listArtifactDeletions)
@@ -447,34 +458,105 @@ func (s *Server) runGarbageCollection(w http.ResponseWriter, r *http.Request) {
 	if !requireSystemAdmin(w, r) {
 		return
 	}
-	if s.registryMaintenance == nil {
+	if s.garbageCollector == nil {
 		writeError(w, r, http.StatusServiceUnavailable, "garbage_collection_unavailable", "Registry maintenance agent is unavailable")
 		return
 	}
 	actor := principalForUser(userFromContext(r.Context()))
-	operationID := foundation.ID(uuid.NewString())
-	end, err := s.maintenance.Begin(r.Context())
-	if err != nil {
+	run, err := s.garbageCollector.Run(r.Context(), constants.AutomationTriggerManual, actor, 0)
+	if errors.Is(err, automation.ErrMaintenanceActive) {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, r, http.StatusServiceUnavailable, "maintenance_active", "Another maintenance operation is active")
 		return
 	}
-	defer end()
-	if err := s.recordAudit(r, actor, constants.AuditGarbageCollectionStarted, constants.AuditResourceGarbageCollection, operationID, nil); err != nil {
-		s.internalError(w, r, err)
-		return
+	if errors.Is(err, automation.ErrCollectionNotRecorded) {
+		// Blobs were reclaimed; report the collection rather than a failure.
+		s.logger.Error("garbage collection completed but was not fully recorded", "error", err, "run_id", run.ID,
+			"request_id", middleware.GetReqID(r.Context()))
+		err = nil
 	}
-	result, err := s.registryMaintenance.Collect(r.Context())
 	if err != nil {
-		_ = s.recordAudit(r, actor, constants.AuditGarbageCollectionFailed, constants.AuditResourceGarbageCollection, operationID, map[string]any{"message": "registry garbage collection failed"})
 		s.internalError(w, r, err)
 		return
 	}
-	if err := s.recordAudit(r, actor, constants.AuditGarbageCollectionCompleted, constants.AuditResourceGarbageCollection, operationID, map[string]any{"startedAt": result.StartedAt, "completedAt": result.CompletedAt, "reclaimedBytes": result.ReclaimedBytes}); err != nil {
-		s.internalError(w, r, err)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": run.ID, "startedAt": run.StartedAt, "completedAt": run.CompletedAt,
+		"bytesBefore": run.BytesBefore, "bytesAfter": run.BytesAfter,
+		"reclaimedBytes": run.ReclaimedBytes, "durationMs": run.DurationMs,
+	})
+}
+
+func (s *Server) getGarbageCollectionOverview(w http.ResponseWriter, r *http.Request) {
+	if !requireSystemAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	w.Header().Set("Cache-Control", "no-store")
+	overview := map[string]any{"schedule": automationScheduleJSON(automation.Status{}), "runs": []automation.GarbageCollectionRun{}}
+	if s.automation != nil {
+		status, err := s.automation.GarbageCollectionStatus(r.Context())
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		runs, err := s.automation.GarbageCollections(r.Context(), 10)
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		overview = map[string]any{"schedule": automationScheduleJSON(status), "runs": runs}
+	}
+	writeJSON(w, http.StatusOK, overview)
+}
+
+func (s *Server) getRetentionAutomation(w http.ResponseWriter, r *http.Request) {
+	project, _, ok := s.lifecycleProject(w, r, true)
+	if !ok {
+		return
+	}
+	repository, err := s.repositories.FindByID(r.Context(), foundation.ID(chi.URLParam(r, "repositoryId")))
+	if err != nil || repository.ProjectID != project.ID {
+		writeError(w, r, http.StatusNotFound, "not_found", "Repository not found")
+		return
+	}
+	effective := repository.RetentionSchedule.MaxDeletionsPerRun
+	status := automation.Status{}
+	if s.automation != nil {
+		effective = min(effective, s.automation.RetentionLimit())
+		status, err = s.automation.RetentionStatus(r.Context(), repository.ID, repository.RetentionSchedule.Enabled)
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"repositoryId": repository.ID, "policyVersion": repository.PolicyVersion,
+		"retentionSchedule": repository.RetentionSchedule, "effectiveMaxDeletionsPerRun": effective,
+		"schedule": automationScheduleJSON(status),
+	})
+}
+
+func automationScheduleJSON(status automation.Status) map[string]any {
+	window := map[string]any{"start": "03:00", "durationMinutes": 120, "timezone": "UTC"}
+	if status.Window.Location != nil {
+		window = map[string]any{
+			"start": status.Window.Start(), "durationMinutes": int(status.Window.Duration / time.Minute),
+			"timezone": status.Window.Location.String(),
+		}
+	}
+	result := map[string]any{"enabled": status.Enabled, "window": window, "nextRunAt": status.NextRunAt, "lastAttempt": nil}
+	if attempt := status.LastAttempt; attempt != nil {
+		var runID any
+		if attempt.RunID != "" {
+			runID = attempt.RunID
+		}
+		result["lastAttempt"] = map[string]any{
+			"status": attempt.Status, "message": attempt.Message, "windowAt": attempt.WindowAt,
+			"runId": runID, "startedAt": attempt.StartedAt, "completedAt": attempt.CompletedAt,
+			"updatedAt": attempt.UpdatedAt,
+		}
+	}
+	return result
 }
 
 func (s *Server) changeCurrentUserPassword(w http.ResponseWriter, r *http.Request) {
@@ -1638,10 +1720,16 @@ func (s *Server) getRepositoryPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"repositoryId": repository.ID,
-		"version":      repository.PolicyVersion,
-		"policies":     repository.Policies,
+		"repositoryId":      repository.ID,
+		"version":           repository.PolicyVersion,
+		"policies":          repository.Policies,
+		"retentionSchedule": repository.RetentionSchedule,
 	})
+}
+
+type retentionScheduleInput struct {
+	Enabled            *bool `json:"enabled"`
+	MaxDeletionsPerRun *int  `json:"maxDeletionsPerRun"`
 }
 
 func (s *Server) replaceRepositoryPolicies(w http.ResponseWriter, r *http.Request) {
@@ -1650,24 +1738,41 @@ func (s *Server) replaceRepositoryPolicies(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var input struct {
-		ExpectedVersion int                     `json:"expectedVersion"`
-		Policies        []registrydomain.Policy `json:"policies"`
+		ExpectedVersion   int                     `json:"expectedVersion"`
+		Policies          []registrydomain.Policy `json:"policies"`
+		RetentionSchedule *retentionScheduleInput `json:"retentionSchedule"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
 	}
+	var schedule *registrydomain.RetentionSchedule
+	if input.RetentionSchedule != nil {
+		if input.RetentionSchedule.Enabled == nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "retentionSchedule.enabled is required")
+			return
+		}
+		schedule = &registrydomain.RetentionSchedule{Enabled: *input.RetentionSchedule.Enabled}
+		if input.RetentionSchedule.MaxDeletionsPerRun != nil {
+			if limit := *input.RetentionSchedule.MaxDeletionsPerRun; limit < 1 || limit > constants.MaxRetentionScheduleDeletions {
+				writeError(w, r, http.StatusBadRequest, "invalid_request", "retentionSchedule.maxDeletionsPerRun must be between 1 and 1000")
+				return
+			}
+			schedule.MaxDeletionsPerRun = *input.RetentionSchedule.MaxDeletionsPerRun
+		}
+	}
 	repository, err := s.repositories.ReplacePolicies(
 		r.Context(), project.ID, foundation.ID(chi.URLParam(r, "repositoryId")),
-		input.ExpectedVersion, input.Policies, actor,
+		input.ExpectedVersion, input.Policies, schedule, actor,
 	)
 	if err != nil {
 		writeError(w, r, http.StatusConflict, "repository_policies_not_updated", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"repositoryId": repository.ID,
-		"version":      repository.PolicyVersion,
-		"policies":     repository.Policies,
+		"repositoryId":      repository.ID,
+		"version":           repository.PolicyVersion,
+		"policies":          repository.Policies,
+		"retentionSchedule": repository.RetentionSchedule,
 	})
 }
 

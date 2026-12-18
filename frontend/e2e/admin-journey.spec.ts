@@ -21,6 +21,9 @@ test('an administrator views live installation diagnostics through the public UI
   await expect(page.getByText('RS256', { exact: true })).toBeVisible()
   await expect(page.getByText('grom-default', { exact: false })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toBeVisible()
+  // Scheduled collection is off by default, so the schedule explains how to enable it.
+  await expect(page.getByText('Scheduled collection', { exact: true })).toBeVisible()
+  await expect(page.getByText(/GROM_SCHEDULED_GC_ENABLED=true/)).toBeVisible()
 })
 
 test('an administrator completes the first-push journey through the public UI', async ({ page }) => {

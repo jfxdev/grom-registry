@@ -15,7 +15,7 @@ import (
 
 type retentionPolicyWriterFunc func(context.Context, foundation.ID, int, []foundation.ID, []registrydomain.Policy, time.Time) (int, error)
 
-func (f retentionPolicyWriterFunc) ReplaceRetentionPolicies(ctx context.Context, repository foundation.ID, version int, removed []foundation.ID, policies []registrydomain.Policy, at time.Time) (int, error) {
+func (f retentionPolicyWriterFunc) ReplaceRetentionPolicies(ctx context.Context, repository foundation.ID, version int, removed []foundation.ID, policies []registrydomain.Policy, _ *registrydomain.RetentionSchedule, at time.Time) (int, error) {
 	return f(ctx, repository, version, removed, policies, at)
 }
 
@@ -70,7 +70,7 @@ func TestReplaceRetentionRulesPersistsAndAuditsOnlyEditableRules(t *testing.T) {
 		{project, 3, fixed, ErrInvalidRetentionRules},
 		{project, 3, registrydomain.Policy{Type: constants.RepositoryPolicyRetention, Enabled: true}, ErrInvalidRetentionRules},
 	} {
-		if _, err := service.ReplaceRetentionRules(ctx, tc.project, repositoryID, tc.version, []registrydomain.Policy{tc.rule}, actor, key); !errors.Is(err, tc.want) {
+		if _, err := service.ReplaceRetentionRules(ctx, tc.project, repositoryID, tc.version, []registrydomain.Policy{tc.rule}, nil, actor, key); !errors.Is(err, tc.want) {
 			t.Fatalf("expected %v, got %v", tc.want, err)
 		}
 	}
@@ -78,11 +78,11 @@ func TestReplaceRetentionRulesPersistsAndAuditsOnlyEditableRules(t *testing.T) {
 		t.Fatal("invalid requests changed state")
 	}
 	writeErr = registrydomain.ErrPolicyVersionChanged
-	if _, err := service.ReplaceRetentionRules(ctx, project, repositoryID, 3, []registrydomain.Policy{rule}, actor, key); !errors.Is(err, writeErr) || auditCalls != 0 {
+	if _, err := service.ReplaceRetentionRules(ctx, project, repositoryID, 3, []registrydomain.Policy{rule}, nil, actor, key); !errors.Is(err, writeErr) || auditCalls != 0 {
 		t.Fatalf("failed persistence must not audit a save: err=%v audits=%d", err, auditCalls)
 	}
 	writeErr = nil
-	saved, err := service.ReplaceRetentionRules(ctx, project, repositoryID, 3, []registrydomain.Policy{rule}, actor, key)
+	saved, err := service.ReplaceRetentionRules(ctx, project, repositoryID, 3, []registrydomain.Policy{rule}, nil, actor, key)
 	if err != nil || auditCalls != 1 || saved.PolicyVersion != 4 {
 		t.Fatalf("save = %#v, %v, audits=%d", saved, err, auditCalls)
 	}

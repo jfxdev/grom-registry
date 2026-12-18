@@ -620,7 +620,7 @@ func (s *Store) AcquireLifecycleLock(ctx context.Context, repositoryID, runID fo
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err == nil && existing.AcquiredAt.Before(now.Add(-30*time.Minute)) {
+		if err == nil && existing.AcquiredAt.Before(now.Add(-constants.LifecycleLockStaleAfter)) {
 			var interrupted lifecycleRunModel
 			runErr := tx.NewSelect().Model(&interrupted).
 				Where("id = ?", existing.RunID).Scan(ctx)
@@ -648,14 +648,45 @@ func (s *Store) AcquireLifecycleLock(ctx context.Context, repositoryID, runID fo
 				return err
 			}
 		}
-		_, err = tx.NewInsert().Model(&lifecycleLockModel{
+		// Only a held lock is contention; every other failure is returned so
+		// a database fault is not mistaken for another running execution.
+		result, err := tx.NewInsert().Model(&lifecycleLockModel{
 			RepositoryID: repositoryID.String(), RunID: runID.String(), AcquiredAt: now,
-		}).Exec(ctx)
+		}).On("CONFLICT (repository_id) DO NOTHING").Exec(ctx)
 		if err != nil {
-			return fmt.Errorf("another lifecycle execution is already running")
+			return err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted == 0 {
+			return registrydomain.ErrLifecycleRunActive
 		}
 		return nil
 	})
+}
+
+// LifecycleLockActive reports whether any repository holds a lifecycle lock
+// acquired after staleBefore, including executions by another process.
+func (s *Store) LifecycleLockActive(ctx context.Context, staleBefore time.Time) (bool, error) {
+	return s.db.NewSelect().Model((*lifecycleLockModel)(nil)).
+		Where("acquired_at >= ?", staleBefore).Exists(ctx)
+}
+
+// LatestManifestDeletion returns the newest time Grom recorded a manifest
+// deletion in any repository, or nil when none was recorded.
+func (s *Store) LatestManifestDeletion(ctx context.Context) (*time.Time, error) {
+	var latest []time.Time
+	if err := s.db.NewSelect().Model((*manifestModel)(nil)).Column("deleted_at").
+		Where("deleted_at IS NOT NULL").OrderExpr("deleted_at DESC").Limit(1).
+		Scan(ctx, &latest); err != nil {
+		return nil, err
+	}
+	if len(latest) == 0 {
+		return nil, nil
+	}
+	return &latest[0], nil
 }
 
 func (s *Store) ReleaseLifecycleLock(ctx context.Context, repositoryID, runID foundation.ID) error {
@@ -683,7 +714,8 @@ func (s *Store) CreateLifecycleRunFromPreview(ctx context.Context, run *registry
 		}
 		model := &lifecycleRunModel{
 			ID: run.ID.String(), PreviewID: run.PreviewID.String(), RepositoryID: run.RepositoryID.String(),
-			ActorID: run.ActorID.String(), Reason: run.Reason, Status: run.Status, StartedAt: run.StartedAt,
+			ActorID: run.ActorID.String(), Reason: run.Reason, Trigger: lifecycleTrigger(run.Trigger),
+			Status: run.Status, StartedAt: run.StartedAt,
 		}
 		if _, err := tx.NewInsert().Model(model).Exec(ctx); err != nil {
 			return err
@@ -809,7 +841,8 @@ func (s *Store) findLifecycleRunFromModel(ctx context.Context, model *lifecycleR
 	run := &registrydomain.LifecycleRun{
 		ID: foundation.ID(model.ID), PreviewID: foundation.ID(model.PreviewID),
 		RepositoryID: foundation.ID(model.RepositoryID), ActorID: foundation.ID(model.ActorID),
-		Reason: model.Reason, Status: model.Status, StartedAt: model.StartedAt, CompletedAt: model.CompletedAt,
+		Reason: model.Reason, Trigger: lifecycleTrigger(model.Trigger),
+		Status: model.Status, StartedAt: model.StartedAt, CompletedAt: model.CompletedAt,
 	}
 	for i := range items {
 		run.Items = append(run.Items, registrydomain.LifecycleRunItem{
@@ -820,4 +853,11 @@ func (s *Store) findLifecycleRunFromModel(ctx context.Context, model *lifecycleR
 	}
 	sort.Slice(run.Items, func(i, j int) bool { return run.Items[i].Digest < run.Items[j].Digest })
 	return run, nil
+}
+
+func lifecycleTrigger(trigger string) string {
+	if trigger == "" {
+		return constants.AutomationTriggerManual
+	}
+	return trigger
 }

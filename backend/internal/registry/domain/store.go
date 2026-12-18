@@ -10,8 +10,12 @@ import (
 
 var ErrPolicyVersionChanged = errors.New("repository policies changed; reload before saving")
 
+// ErrLifecycleRunActive reports that another lifecycle execution holds the
+// repository's database lock.
+var ErrLifecycleRunActive = errors.New("another lifecycle execution is already running")
+
 type RetentionPolicyWriter interface {
-	ReplaceRetentionPolicies(ctx context.Context, repositoryID foundation.ID, expectedVersion int, removed []foundation.ID, policies []Policy, updatedAt time.Time) (int, error)
+	ReplaceRetentionPolicies(ctx context.Context, repositoryID foundation.ID, expectedVersion int, removed []foundation.ID, policies []Policy, schedule *RetentionSchedule, updatedAt time.Time) (int, error)
 }
 
 type Store interface {
@@ -31,7 +35,8 @@ type Store interface {
 	ManifestObserved(ctx context.Context, repositoryID foundation.ID, tag, digest string) (bool, error)
 	DeleteRepository(ctx context.Context, repositoryID foundation.ID) error
 	SaveRepositoryProfile(ctx context.Context, repository *Repository) error
-	ReplaceRepositoryPolicies(ctx context.Context, repositoryID foundation.ID, expectedVersion int, policies []Policy, updatedAt time.Time) (int, error)
+	ReplaceRepositoryPolicies(ctx context.Context, repositoryID foundation.ID, expectedVersion int, policies []Policy, schedule *RetentionSchedule, updatedAt time.Time) (int, error)
+	ListScheduledRetentionRepositories(ctx context.Context) ([]Repository, error)
 	UpsertManifestObservation(ctx context.Context, repositoryID foundation.ID, observation ManifestObservation, observedAt time.Time) error
 	CompleteInventoryReconciliation(ctx context.Context, repositoryID foundation.ID, seenTags, seenDigests []string, observedAt time.Time) error
 	ListManifestInventory(ctx context.Context, repositoryID foundation.ID) ([]ManifestInventory, error)
@@ -48,6 +53,8 @@ type Store interface {
 	SetLifecyclePreviewStatus(ctx context.Context, previewID foundation.ID, status string) error
 	AcquireLifecycleLock(ctx context.Context, repositoryID, runID foundation.ID, now time.Time) error
 	ReleaseLifecycleLock(ctx context.Context, repositoryID, runID foundation.ID) error
+	LifecycleLockActive(ctx context.Context, staleBefore time.Time) (bool, error)
+	LatestManifestDeletion(ctx context.Context) (*time.Time, error)
 	CreateLifecycleRunFromPreview(ctx context.Context, run *LifecycleRun) error
 	UpdateLifecycleRunItem(ctx context.Context, item *LifecycleRunItem) error
 	CompleteLifecycleRun(ctx context.Context, runID foundation.ID, status string, completedAt time.Time) error

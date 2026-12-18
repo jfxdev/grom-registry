@@ -2,6 +2,7 @@
 import { APIError } from '@/shared/api/client'
 import type {
   Repository,
+  RetentionScheduleInput,
   RepositoryPolicyInput,
   RepositoryPolicySet,
   RepositoryPolicyType,
@@ -11,7 +12,7 @@ import { Card } from '@/shared/components/ui/card'
 import { Dialog } from '@/shared/components/ui/dialog'
 import { Select } from '@/shared/components/ui/select'
 import { Plus, Trash2, X } from '@lucide/vue'
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { replaceRepositoryPolicies } from '../api/projects'
 
 const props = defineProps<{ project: string; repository: Repository }>()
@@ -47,7 +48,24 @@ function toInput(policy: Repository['policies'][number]): RepositoryPolicyInput 
   }
 }
 
+// The draft is saved against the version it was loaded from, so a newer
+// policy set saved meanwhile is reported as a conflict instead of overwritten.
+const loadedVersion = props.repository.policyVersion
 const policies = ref<RepositoryPolicyInput[]>(props.repository.policies.map(toInput))
+const schedule = ref<Required<RetentionScheduleInput>>({
+  enabled: props.repository.retentionSchedule?.enabled ?? false,
+  maxDeletionsPerRun: props.repository.retentionSchedule?.maxDeletionsPerRun ?? 50,
+})
+const hasEnabledRetention = computed(() => policies.value.some((policy) => policy.type === 'retention' && policy.enabled))
+
+function setScheduleLimit(raw: string) {
+  const parsed = Number(raw)
+  schedule.value.maxDeletionsPerRun = Number.isInteger(parsed) ? Math.min(Math.max(parsed, 1), 1000) : 50
+}
+
+function setScheduleEnabled(event: globalThis.Event) {
+  schedule.value.enabled = event.target instanceof globalThis.HTMLInputElement && event.target.checked
+}
 const newType = ref<RepositoryPolicyType>('retention')
 const saving = ref(false)
 const error = ref('')
@@ -145,8 +163,9 @@ async function save() {
   error.value = ''
   try {
     const policySet = await replaceRepositoryPolicies(props.project, props.repository.id, {
-      expectedVersion: props.repository.policyVersion,
+      expectedVersion: loadedVersion,
       policies: policies.value.map(toPayload),
+      retentionSchedule: { ...schedule.value },
     })
     emit('saved', policySet)
   } catch (caught) {
@@ -258,6 +277,25 @@ async function save() {
         </Card>
       </div>
 
+      <Card class="schedule-card" :class="{ 'policy-card-enabled': schedule.enabled }">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <strong>Scheduled retention</strong>
+            <p class="mt-1 text-xs text-muted-foreground">
+              Delete eligible digests automatically in the installation's maintenance window, with the same revalidation,
+              protections, and audit trail as a manual run. No preview or confirmation is requested.
+            </p>
+          </div>
+          <input class="retention-toggle" type="checkbox" :checked="schedule.enabled" aria-label="Run retention on schedule" @change="setScheduleEnabled($event)" />
+        </div>
+        <label class="field-label">
+          Maximum deletions per run
+          <input class="field-control" type="number" min="1" max="1000" :disabled="!schedule.enabled" :value="schedule.maxDeletionsPerRun" aria-label="Maximum deletions per scheduled run" @change="setScheduleLimit(inputValue($event))" />
+          <small class="text-xs text-muted-foreground">Oldest eligible digests go first; the rest wait for a later window.</small>
+        </label>
+        <p v-if="schedule.enabled && !hasEnabledRetention" class="text-xs text-warning">Add and enable a retention policy; scheduled runs skip repositories without one.</p>
+      </Card>
+
       <div class="add-policy">
         <!-- eslint-disable-next-line vue/attribute-hyphenation -- vue-tsc does not resolve kebab-case attrs to camelCase props on generic components -->
         <Select v-model="newType" :options="policyTypes" ariaLabel="Select policy type" :portal-to="selectPortal" class="policy-type-select" />
@@ -285,7 +323,8 @@ async function save() {
   gap: .75rem;
 }
 
-.policy-card {
+.policy-card,
+.schedule-card {
   display: grid;
   gap: .85rem;
   padding: 1rem;

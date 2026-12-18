@@ -224,6 +224,18 @@ again at that observation.
 - Blob garbage collection is a separate platform operation. Grom blocks
   mutations and registry traffic, stops Distribution, runs exclusive collection,
   and starts a fresh process.
+- Scheduled maintenance is opt-in and off by default. A one-minute ticker in
+  backend/internal/platform/automation runs inside the daily maintenance window
+  (GROM_MAINTENANCE_WINDOW_START, _DURATION, _TIMEZONE). With
+  GROM_SCHEDULED_RETENTION_ENABLED, every repository whose policy set enables
+  its retentionSchedule gets one unattended retention run per window. The run
+  uses the system principal, a fresh reconciled preview, and the manual
+  execution path, deleting at most the per-run limit, oldest first. With
+  GROM_SCHEDULED_GC_ENABLED, garbage collection follows once the window's
+  retention runs finish, through the same collector as the manual button. Jobs
+  are claimed once per window in automation_jobs, so restarts and extra
+  replicas never repeat a run. Backup, garbage collection, a held lifecycle
+  lock, or a policy change during evaluation postpone a job within the window.
 
 ## Persistence, contract, and frontend
 
@@ -307,7 +319,7 @@ complete recovery flow and the distinction between accounted and physical usage.
 | backend/internal/{identity,projects,registry,audit}/ | Domain, application, and infrastructure contexts. |
 | backend/internal/httpapi/ | Central HTTP routing and adaptation. |
 | backend/internal/mcp/ | MCP metadata and retention configuration tools, mounted by httpapi at /mcp. |
-| backend/internal/platform/ | Configuration, database, diagnostics, lifecycle, backup, maintenance, and Distribution supervision. |
+| backend/internal/platform/ | Configuration, database, diagnostics, lifecycle, backup, maintenance, scheduled automation, and Distribution supervision. |
 | frontend/src/modules/ | Auth, users, service accounts, projects, registry, backups, and settings. |
 | frontend/src/shared/ | API client, generated types, reusable UI, constants, and utilities. |
 | deploy/compose/, deploy/docker/, deploy/distribution/ | Deployment, image entrypoint, and private Distribution configuration. |
@@ -317,9 +329,9 @@ complete recovery flow and the distinction between accounted and physical usage.
 
 Grom does not provide high availability, multiple active instances, S3,
 replication, arbitrary upstream registries, organizations or teams, OIDC/SAML/LDAP,
-scanning or admission policies, subject/referrer cascade deletion, automated
-retention purging, scheduled or remote backups, audit browsing, billing, quotas,
-or a Kubernetes operator.
+scanning or admission policies, subject/referrer cascade deletion, retention
+purging outside the opt-in maintenance window, scheduled or remote backups,
+audit browsing, billing, quotas, or a Kubernetes operator.
 
 ## Keeping this document current
 

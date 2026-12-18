@@ -26,6 +26,7 @@ const repository: Repository = {
   profileNeedsReview: false,
   policyVersion: 0,
   policies: [],
+  retentionSchedule: { enabled: false, maxDeletionsPerRun: 50 },
   accountedUsage: { status: 'pending' },
   createdAt: '2026-07-27T12:00:00Z',
   updatedAt: '2026-07-27T12:00:00Z',
@@ -122,7 +123,7 @@ describe('RepositoryPolicyModal', () => {
     })
 
     await wrapper.findAll('button').find((button) => button.text().includes('Add policy'))!.trigger('click')
-    const inputs = wrapper.findAll('input[type="number"]')
+    const inputs = wrapper.findAll('.policy-list input[type="number"]')
     expect(inputs).toHaveLength(3)
     await inputs[0]!.setValue('1.5')
     await inputs[1]!.setValue('0')
@@ -162,5 +163,47 @@ describe('RepositoryPolicyModal', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it('opts the repository into scheduled retention with a deletion limit', async () => {
+    const wrapper = mount(RepositoryPolicyModal, {
+      props: { project: 'payments', repository },
+    })
+    const toggle = wrapper.get('input[aria-label="Run retention on schedule"]')
+    const limit = wrapper.get('input[aria-label="Maximum deletions per scheduled run"]')
+    expect(limit.attributes('disabled')).toBeDefined()
+    ;(toggle.element as HTMLInputElement).checked = true
+    await toggle.trigger('change')
+    expect(wrapper.text()).toContain('Add and enable a retention policy')
+    await limit.setValue('25')
+    await limit.trigger('change')
+
+    const buttons = wrapper.findAll('button')
+    await buttons.find((button) => button.text().includes('Add policy'))!.trigger('click')
+    expect(wrapper.text()).not.toContain('Add and enable a retention policy')
+    await buttons.find((button) => button.text().includes('Save policies'))!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.replaceRepositoryPolicies).toHaveBeenCalledWith(
+      'payments',
+      repository.id,
+      expect.objectContaining({ retentionSchedule: { enabled: true, maxDeletionsPerRun: 25 } }),
+    )
+  })
+
+  it('saves against the version the draft was loaded from', async () => {
+    const wrapper = mount(RepositoryPolicyModal, {
+      props: { project: 'payments', repository: { ...repository, policyVersion: 3 } },
+    })
+    // A background refetch replaces the repository with a newer policy set.
+    await wrapper.setProps({ repository: { ...repository, policyVersion: 4 } })
+    await wrapper.findAll('button').find((button) => button.text().includes('Save policies'))!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.replaceRepositoryPolicies).toHaveBeenCalledWith(
+      'payments',
+      repository.id,
+      expect.objectContaining({ expectedVersion: 3 }),
+    )
   })
 })

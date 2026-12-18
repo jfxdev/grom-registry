@@ -195,6 +195,40 @@ Reclaimed bytes are the maximum of bytes before minus bytes after and zero. Grom
 never runs the collector alongside Distribution, does not use Docker to control
 it, and restarts Distribution to clear blob-existence caches.
 
+Every collection, manual or scheduled, is stored in `garbage_collection_runs`
+with its trigger, status, start and end time, physical bytes before and after,
+and reclaimed bytes. Maintenance shows the latest runs and the schedule.
+
+### Scheduled collection
+
+`GROM_SCHEDULED_GC_ENABLED=true` adds one collection per daily maintenance
+window (`GROM_MAINTENANCE_WINDOW_START`, `GROM_MAINTENANCE_WINDOW_DURATION`,
+`GROM_MAINTENANCE_WINDOW_TIMEZONE`). It is off by default and requires the
+registry maintenance agent socket. Startup fails when it is enabled without
+the socket. A scheduled collection:
+
+- follows the same steps and audit as the manual button, under the system
+  principal, with `trigger: scheduled`;
+- waits until every scheduled retention run due in the window has finished and
+  no lifecycle run holds its repository lock;
+- waits while a backup or another collection holds global maintenance, and
+  bounds its own drain to two minutes so it never blocks traffic indefinitely.
+  After a drain timeout or a maintenance conflict it waits ten minutes before
+  pausing traffic again, so a long upload is not repeatedly blocked;
+- is skipped, and recorded as skipped, when no manifest was deleted since the
+  last completed collection;
+- is claimed once per window in `automation_jobs`, so a restart or a second
+  replica never collects twice. A collection interrupted by shutdown is marked
+  `interrupted` at the next boot and is not resumed until the next window.
+
+Scheduled retention (`GROM_SCHEDULED_RETENTION_ENABLED=true` plus a
+repository's opt-in) deletes manifests the same way as a manual lifecycle run.
+It never removes blobs; only collection does.
+
+Backups include the `automation_jobs` and `garbage_collection_runs` tables with
+the rest of the database. A restored installation keeps its schedule state; a
+window already claimed before the backup is not run again.
+
 ## Reading the measures
 
 | Question | Appropriate measure |
@@ -222,6 +256,8 @@ attribution and no per-scope deduplication.
 | Live installation diagnostics | GET /api/v1/settings/diagnostics |
 | Legacy physical status | GET /api/v1/settings/status |
 | Blob collection | POST /api/v1/garbage-collections |
+| Collection history and schedule | GET /api/v1/garbage-collections and backend/internal/platform/automation/ |
+| Scheduled retention and collection | backend/internal/platform/automation/scheduler.go and backend/internal/registry/application/scheduled_retention.go |
 
 ## Keeping this document current
 

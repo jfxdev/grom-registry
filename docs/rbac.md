@@ -70,6 +70,9 @@ the global read-only account restrictions described here.
 | Manage project memberships | Yes | Yes, in that project | No | No |
 | Create, archive, unarchive, or remove logical repositories | Yes | Yes, in that project | No | No |
 | Change policies, delete artifacts, or run retention | Yes | Yes, in that project | No | No |
+| Opt a repository in or out of scheduled retention | Yes | Yes, in that project | No | No |
+| View a repository's scheduled-retention status | Yes | Yes, in that project | No | No |
+| View the garbage-collection schedule and history | Yes | No | No | No |
 
 Every signed-in user can see their own profile and change their own password
 after providing the current password.
@@ -218,6 +221,11 @@ installation Viewer.
   Viewer profile tokens lack it, including for accounts with project Admin
   membership. Retention rules
   with a tag exclusion are visible to Admins and edited through the web API.
+- The same grant and membership allow the optional `schedule` field of
+  `replace_retention_config` to opt the repository in or out of scheduled
+  retention and to set its per-run limit. Reading it through
+  `get_retention_config` or `simulate_retention` needs project Admin only. No
+  MCP tool starts a run.
 - The save and its audit event commit together. The event identifies the
   actor, credential ID, repository, and policy versions. Policy saves for the
   target repository are rejected while its lifecycle runs. Installation
@@ -240,6 +248,14 @@ membership. Project deletion requires no logical repositories. Manifest deletion
 and retention execution require a preview, immediate revalidation, policy
 checks, and audit history; protected OCI relationships prevent deletion. Blob
 collection is separate and reserved for administrators.
+
+Scheduled retention and scheduled garbage collection run as the system
+principal (`system`/`grom`), not as the user or key that enabled them. They are
+possible only after an operator enables them in the deployment environment,
+and scheduled retention also needs a project Admin's opt-in on the repository.
+Their audit events record `trigger: scheduled`, and a scheduled retention
+run's reason names its maintenance window, so they are distinct from manual
+actions.
 
 Audit events cover authentication, users, service accounts, keys, projects,
 memberships, password changes, policies, backups, and destructive operations.

@@ -22,9 +22,12 @@ func (s *RepositoryService) SetRetentionPolicyTransaction(transaction RetentionP
 	s.retentionPolicyTransaction = transaction
 }
 
+// ReplaceRetentionRules replaces the editable retention rules and, when
+// schedule is not nil, the scheduled-retention setting under one version.
 func (s *RepositoryService) ReplaceRetentionRules(
 	ctx context.Context, projectID, repositoryID foundation.ID, expectedVersion int,
-	rules []registrydomain.Policy, actor foundation.PrincipalRef, keyID foundation.ID,
+	rules []registrydomain.Policy, schedule *registrydomain.RetentionSchedule,
+	actor foundation.PrincipalRef, keyID foundation.ID,
 ) (*registrydomain.Repository, error) {
 	if s.retentionPolicyTransaction == nil {
 		return nil, errors.New("retention policy transaction is unavailable")
@@ -38,6 +41,10 @@ func (s *RepositoryService) ReplaceRetentionRules(
 	}
 	if target.PolicyVersion != expectedVersion {
 		return nil, registrydomain.ErrPolicyVersionChanged
+	}
+	schedule, err = normalizeRetentionSchedule(target.RetentionSchedule, schedule)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRetentionRules, err)
 	}
 	rules = append([]registrydomain.Policy(nil), rules...)
 	combined, removed, err := retentionPolicyReplacement(target.Policies, rules)
@@ -60,21 +67,48 @@ func (s *RepositoryService) ReplaceRetentionRules(
 	}
 	defer release()
 	err = s.retentionPolicyTransaction(ctx, func(ctx context.Context, store registrydomain.RetentionPolicyWriter, audit AuditRecorder) error {
-		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, expectedVersion, removed, rules, now); err != nil {
+		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, expectedVersion, removed, rules, schedule, now); err != nil {
 			return err
+		}
+		effective := target.RetentionSchedule
+		if schedule != nil {
+			effective = *schedule
 		}
 		return audit.Record(ctx, actor, constants.AuditRepositoryPoliciesUpdated, constants.AuditResourceRepository, repositoryID, map[string]any{
 			"channel": "mcp", "tokenId": keyID, "previousVersion": expectedVersion,
 			"version": version, "policyCount": len(combined), "retentionRuleCount": len(rules),
+			"retentionScheduleEnabled": effective.Enabled, "retentionScheduleMaxItems": effective.MaxDeletionsPerRun,
 		})
 	})
 	if err != nil {
 		return nil, err
 	}
+	if schedule != nil {
+		target.RetentionSchedule = *schedule
+	}
 	target.Policies = append(combined[:len(combined)-len(rules)], rules...)
 	target.PolicyVersion = version
 	target.UpdatedAt = now
 	return target, nil
+}
+
+// normalizeRetentionSchedule fills an omitted deletion limit from the current
+// setting and validates the result. A nil proposal keeps the current setting.
+func normalizeRetentionSchedule(current registrydomain.RetentionSchedule, proposed *registrydomain.RetentionSchedule) (*registrydomain.RetentionSchedule, error) {
+	if proposed == nil {
+		return nil, nil
+	}
+	schedule := *proposed
+	if schedule.MaxDeletionsPerRun == 0 {
+		schedule.MaxDeletionsPerRun = current.MaxDeletionsPerRun
+	}
+	if schedule.MaxDeletionsPerRun == 0 {
+		schedule.MaxDeletionsPerRun = constants.DefaultRetentionScheduleMaxDeletions
+	}
+	if schedule.MaxDeletionsPerRun < 1 || schedule.MaxDeletionsPerRun > constants.MaxRetentionScheduleDeletions {
+		return nil, fmt.Errorf("maxDeletionsPerRun must be between 1 and %d", constants.MaxRetentionScheduleDeletions)
+	}
+	return &schedule, nil
 }
 
 // RetentionRules separates rules editable through MCP from retention policies

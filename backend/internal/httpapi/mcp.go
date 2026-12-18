@@ -27,6 +27,9 @@ func (s *Server) newMCPHandler(version string) http.Handler {
 		deps.Lifecycle = s.lifecycle
 		deps.RetentionSimulator = s.lifecycle
 	}
+	if s.automation != nil {
+		deps.RetentionSchedule = s.automation
+	}
 	if s.artifactDeletions != nil {
 		deps.Deletions = s.artifactDeletions
 	}

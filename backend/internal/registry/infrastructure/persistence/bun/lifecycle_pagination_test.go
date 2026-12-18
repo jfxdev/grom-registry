@@ -26,7 +26,7 @@ func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T
 		t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM projects WHERE id = ?", projectID.String()) })
 		protected := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyTagProtection, Version: 1, CreatedAt: now, UpdatedAt: now}
 		oldRule := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyRetention, Version: 1, CreatedAt: now, UpdatedAt: now}
-		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, 0, []registrydomain.Policy{protected, oldRule}, now); err != nil {
+		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, 0, []registrydomain.Policy{protected, oldRule}, nil, now); err != nil {
 			t.Fatal(err)
 		}
 		// Capture the repository row before another request commits new policies.
@@ -35,11 +35,11 @@ func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T
 			t.Fatalf("initial policy version: %#v, %v", previous, err)
 		}
 		newRule := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyRetention, Version: 2, CreatedAt: now, UpdatedAt: now}
-		version, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{oldRule.ID}, []registrydomain.Policy{newRule}, now)
+		version, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{oldRule.ID}, []registrydomain.Policy{newRule}, nil, now)
 		if err != nil || version != 2 {
 			t.Fatalf("replacement version %d, error %v", version, err)
 		}
-		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{newRule.ID}, nil, now); !errors.Is(err, registrydomain.ErrPolicyVersionChanged) {
+		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{newRule.ID}, nil, nil, now); !errors.Is(err, registrydomain.ErrPolicyVersionChanged) {
 			t.Fatalf("stale replacement error = %v", err)
 		}
 		if err := store.loadRepositoryPolicies(ctx, previous); err != nil || previous.PolicyVersion != version ||
@@ -70,7 +70,7 @@ func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T
 		if err != nil || len(loaded.Items) != 1 || !slices.Equal(loaded.Items[0].ChildDigests, []string{child}) {
 			t.Fatalf("stored child plan = %#v, error %v", loaded, err)
 		}
-		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, version, nil, now); err != nil {
+		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, version, nil, nil, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.loadRepositoryPolicies(ctx, previous); err != nil || previous.PolicyVersion != version+1 || len(previous.Policies) != 0 {
@@ -209,7 +209,7 @@ func TestRegistryHistoryKeysetPages(t *testing.T) {
 		if _, err := db.NewInsert().Model(&lifecyclePreviewModel{ID: previewID.String(), RepositoryID: repositoryID.String(), PolicySnapshotJSON: "[]", Status: constants.LifecyclePreviewReady, PolicyVersion: 0, EvaluatorVersion: 1, InventoryAt: at, CreatedBy: foundation.NewID().String(), CreatedAt: at, ExpiresAt: at.Add(time.Hour)}).Exec(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.NewInsert().Model(&lifecycleRunModel{ID: foundation.NewID().String(), PreviewID: previewID.String(), RepositoryID: repositoryID.String(), ActorID: foundation.NewID().String(), Reason: "test", Status: constants.LifecycleRunCompleted, StartedAt: at}).Exec(ctx); err != nil {
+		if _, err := db.NewInsert().Model(&lifecycleRunModel{ID: foundation.NewID().String(), PreviewID: previewID.String(), RepositoryID: repositoryID.String(), ActorID: foundation.NewID().String(), Reason: "test", Trigger: constants.AutomationTriggerManual, Status: constants.LifecycleRunCompleted, StartedAt: at}).Exec(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}

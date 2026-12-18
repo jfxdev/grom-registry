@@ -14,6 +14,10 @@ import (
 	registrydomain "github.com/jfxdev/grom/backend/internal/registry/domain"
 )
 
+// ErrLifecycleRulesChanged reports that the repository's policy set or the
+// evaluator changed after a preview was created.
+var ErrLifecycleRulesChanged = errors.New("lifecycle rules changed; create a new preview")
+
 type AuditRecorder interface {
 	Record(
 		ctx context.Context,
@@ -295,6 +299,29 @@ func (s *LifecycleService) Execute(
 	reason string,
 	actor foundation.PrincipalRef,
 ) (*registrydomain.LifecycleRun, error) {
+	return s.execute(ctx, projectID, projectSlug, previewID, reason, actor, lifecycleExecution{trigger: constants.AutomationTriggerManual})
+}
+
+// lifecycleExecution carries the differences between a manual run and a
+// scheduled one. A non-empty runID means the caller already holds the
+// repository's policy gate and lifecycle lock under that run ID. A non-nil
+// selected set limits the run to those eligible digests.
+type lifecycleExecution struct {
+	trigger  string
+	runID    foundation.ID
+	selected map[string]struct{}
+	metadata map[string]any
+}
+
+func (s *LifecycleService) execute(
+	ctx context.Context,
+	projectID foundation.ID,
+	projectSlug string,
+	previewID foundation.ID,
+	reason string,
+	actor foundation.PrincipalRef,
+	options lifecycleExecution,
+) (*registrydomain.LifecycleRun, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 500 {
 		return nil, fmt.Errorf("an execution reason between 1 and 500 characters is required")
@@ -318,16 +345,25 @@ func (s *LifecycleService) Execute(
 		return nil, fmt.Errorf("lifecycle preview does not belong to this project")
 	}
 	if preview.EvaluatorVersion != constants.LifecycleEvaluatorVersion || preview.PolicyVersion != target.PolicyVersion {
-		return nil, fmt.Errorf("lifecycle rules changed; create a new preview")
+		return nil, ErrLifecycleRulesChanged
+	}
+	runID := options.runID
+	if runID == "" {
+		runID = foundation.NewID()
 	}
 	run := &registrydomain.LifecycleRun{
-		ID: foundation.NewID(), PreviewID: preview.ID, RepositoryID: target.ID,
-		Repository: target.Name, ActorID: actor.ID, Reason: reason,
+		ID: runID, PreviewID: preview.ID, RepositoryID: target.ID,
+		Repository: target.Name, ActorID: actor.ID, Reason: reason, Trigger: options.trigger,
 		Status: constants.LifecycleRunRunning, StartedAt: s.now(),
 	}
 	for _, item := range preview.Items {
 		if item.Decision != constants.LifecycleDecisionEligible {
 			continue
+		}
+		if options.selected != nil {
+			if _, ok := options.selected[item.Digest]; !ok {
+				continue
+			}
 		}
 		run.Items = append(run.Items, registrydomain.LifecycleRunItem{
 			ID: foundation.NewID(), RunID: run.ID, Digest: item.Digest,
@@ -338,23 +374,25 @@ func (s *LifecycleService) Execute(
 	if len(run.Items) == 0 {
 		return nil, fmt.Errorf("lifecycle preview has no eligible artifacts")
 	}
-	release, err := s.policyGate.acquire(target.ID, true)
-	if err != nil {
-		return nil, err
+	if options.runID == "" {
+		release, err := s.lockRepository(ctx, target.ID, run.ID, run.StartedAt)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	}
-	defer release()
-	if err := s.store.AcquireLifecycleLock(ctx, target.ID, run.ID, run.StartedAt); err != nil {
-		return nil, err
-	}
-	defer func() { _ = s.store.ReleaseLifecycleLock(context.Background(), target.ID, run.ID) }()
 	if err := s.store.CreateLifecycleRunFromPreview(ctx, run); err != nil {
 		return nil, err
 	}
 	if s.audit != nil {
+		metadata := map[string]any{
+			"previewId": preview.ID, "repository": target.Name, "reason": reason, "trigger": run.Trigger,
+		}
+		for key, value := range options.metadata {
+			metadata[key] = value
+		}
 		if err := s.audit.Record(ctx, actor, constants.AuditLifecycleRunStarted,
-			constants.AuditResourceLifecycleRun, run.ID, map[string]any{
-				"previewId": preview.ID, "repository": target.Name, "reason": reason,
-			}); err != nil {
+			constants.AuditResourceLifecycleRun, run.ID, metadata); err != nil {
 			completedAt := s.now()
 			_ = s.store.CompleteLifecycleRun(ctx, run.ID, constants.LifecycleRunFailed, completedAt)
 			_ = s.store.SetLifecyclePreviewStatus(ctx, preview.ID, constants.LifecyclePreviewExecuted)
@@ -496,6 +534,23 @@ func (s *LifecycleService) Execute(
 		}
 	}
 	return run, nil
+}
+
+// lockRepository fences policy commits in this process and other lifecycle
+// executions in any process sharing the database.
+func (s *LifecycleService) lockRepository(ctx context.Context, repositoryID, runID foundation.ID, at time.Time) (func(), error) {
+	release, err := s.policyGate.acquire(repositoryID, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.AcquireLifecycleLock(ctx, repositoryID, runID, at); err != nil {
+		release()
+		return nil, err
+	}
+	return func() {
+		_ = s.store.ReleaseLifecycleLock(context.Background(), repositoryID, runID)
+		release()
+	}, nil
 }
 
 func markInventoryDeleted(inventory []registrydomain.ManifestInventory, digest string) {

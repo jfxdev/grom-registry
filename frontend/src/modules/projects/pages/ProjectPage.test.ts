@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   },
   getProject: vi.fn(),
 	getRepository: vi.fn(),
+  getRetentionAutomation: vi.fn(),
   listRepositories: vi.fn(),
   listMembers: vi.fn(),
   listArtifactDeletions: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock('../api/projects', () => ({
   deleteProject: mocks.deleteProject,
   getProject: mocks.getProject,
 	getRepository: mocks.getRepository,
+  getRetentionAutomation: mocks.getRetentionAutomation,
   listArtifactDeletions: mocks.listArtifactDeletions,
   listMembers: mocks.listMembers,
   listRepositories: mocks.listRepositories,
@@ -89,6 +91,7 @@ vi.mock('../api/projects', () => ({
     repositories: (slug: string) => ['projects', slug, 'repositories'],
     tags: (slug: string, repository: string) => ['projects', slug, repository, 'tags'],
     artifactDeletions: (slug: string, repository: string) => ['projects', slug, repository, 'deletions'],
+    retentionAutomation: (slug: string, repository: string) => ['projects', slug, repository, 'retention-automation'],
   },
 }))
 
@@ -138,6 +141,14 @@ describe('ProjectPage membership management', () => {
     mocks.sessionUser.systemAdmin = true
     mocks.getProject.mockReset()
 		mocks.getRepository.mockReset()
+    mocks.getRetentionAutomation.mockReset()
+    mocks.getRetentionAutomation.mockResolvedValue({
+      repositoryId: 'repo-1',
+      policyVersion: 0,
+      retentionSchedule: { enabled: false, maxDeletionsPerRun: 50 },
+      effectiveMaxDeletionsPerRun: 50,
+      schedule: { enabled: false, window: { start: '03:00', durationMinutes: 120, timezone: 'UTC' } },
+    })
     mocks.listRepositories.mockReset()
     mocks.listMembers.mockReset()
     mocks.listArtifactDeletions.mockReset()
@@ -460,6 +471,48 @@ describe('ProjectPage membership management', () => {
     await fireEvent.click(screen.getAllByRole('button', { name: 'Instructions' })[0]!)
     expect(screen.getByRole('dialog', { name: 'Push instructions' })).toBeTruthy()
     expect(screen.getByText('Push an image')).toBeTruthy()
+  })
+
+  it('shows the scheduled retention state and labels scheduled lifecycle runs', async () => {
+    mocks.listRepositories.mockResolvedValue([{
+      id: 'repository-1', projectId: 'project-1', name: 'api', description: '', status: 'active',
+      creationSource: 'push', profile: 'container_image', profileSource: 'inferred', profileConfidence: 'high',
+      profileNeedsReview: false, policyVersion: 3, policies: [], retentionSchedule: { enabled: true, maxDeletionsPerRun: 20 },
+      createdAt: '2026-07-29T00:00:00Z', updatedAt: '2026-07-29T00:00:00Z',
+    }])
+    mocks.listTags.mockResolvedValue({ name: 'payments/api', tags: [] })
+    mocks.listInventory.mockResolvedValue([])
+    mocks.listArtifactDeletions.mockResolvedValue([])
+    mocks.listLifecycleRuns.mockResolvedValue([{
+      id: 'run-1', repository: 'api', previewId: 'preview-1', reason: 'Scheduled retention for the maintenance window',
+      status: 'completed', trigger: 'scheduled', startedAt: '2026-07-29T03:00:00Z', completedAt: '2026-07-29T03:01:00Z', items: [],
+    }])
+    mocks.getRetentionAutomation.mockResolvedValue({
+      repositoryId: 'repository-1',
+      policyVersion: 3,
+      retentionSchedule: { enabled: true, maxDeletionsPerRun: 20 },
+      effectiveMaxDeletionsPerRun: 20,
+      schedule: {
+        enabled: true,
+        window: { start: '03:00', durationMinutes: 90, timezone: 'America/Sao_Paulo' },
+        nextRunAt: '2026-07-30T06:00:00Z',
+        lastAttempt: {
+          status: 'partially_completed', message: '20 deleted, 0 skipped, 0 failed, 4 deferred to a later window.',
+          windowAt: '2026-07-29T06:00:00Z', runId: 'run-1', startedAt: '2026-07-29T06:00:00Z',
+          completedAt: '2026-07-29T06:01:00Z', updatedAt: '2026-07-29T06:01:00Z',
+        },
+      },
+    })
+    mocks.repositoryId = 'repository-1'
+
+    renderPage()
+
+    expect(await screen.findByText('Daily at 03:00 (America/Sao_Paulo) for 1h 30m')).toBeTruthy()
+    expect(screen.getByText('Up to 20 digests per run, oldest first.')).toBeTruthy()
+    expect(screen.getByText('Partially completed')).toBeTruthy()
+    expect(screen.getByText('20 deleted, 0 skipped, 0 failed, 4 deferred to a later window.')).toBeTruthy()
+    expect(await screen.findByText(/Scheduled lifecycle/)).toBeTruthy()
+    expect(mocks.getRetentionAutomation).toHaveBeenCalledWith('payments', 'repository-1')
   })
 
   it('renders an untagged manifest when a stale response contains null tags', async () => {
