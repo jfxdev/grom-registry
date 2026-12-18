@@ -280,13 +280,15 @@ or total capacity belongs to host/provider monitoring.
 - Repository archival blocks future pushes but preserves pull access and OCI content. Removing an archived logical repository must verify both empty live inventory and absence from Distribution's catalog; it never deletes OCI content and must be audited.
 - Repository behavior policies are isolated through their owning repository and project. Global policy presets are read-only form recommendations and never inherited runtime rules.
 - Repository policy sets are replaceable by project administrators under the repository's optimistic `policyVersion`; never silently overwrite a stale policy set.
-- External registry clients never receive `delete`. Manual artifact deletion resolves and deletes a manifest by digest through the authenticated control plane; blob garbage collection remains a separate operator action.
-- Retention policy configuration supports an inventory-backed dry-run and an explicit, audited manual execution. Selecting retention never deletes content by itself; scheduled autopurge is not implemented.
+- External registry clients never receive `delete`. Manual artifact deletion resolves and deletes a manifest by digest through the authenticated control plane; blob garbage collection remains a separate operation, run by an administrator or by the opt-in scheduled collection.
+- Retention policy configuration supports an inventory-backed dry-run, an explicit, audited manual execution, and opt-in scheduled execution. Selecting retention never deletes content by itself: unattended deletion needs both `GROM_SCHEDULED_RETENTION_ENABLED=true` for the installation and the repository's `retentionSchedule.enabled`, which is stored with the policy set under the same `policyVersion` and defaults off, including on legacy repositories.
+- Scheduled maintenance lives in `backend/internal/platform/automation`: a plain one-minute ticker inside the Grom process, not a job framework. Each job (`retention:<repositoryID>` and `garbage_collection`) is claimed once per maintenance window through a conditional update of its `automation_jobs` row, so a restart or a second replica never repeats it; rows left `running` at boot become `interrupted`. A scheduled retention run takes the same per-repository gate and `lifecycle_locks` row as a manual run, creates a fresh reconciled preview as the system principal (`system`/`grom`), deletes at most the smaller of the repository and installation limits, oldest eligible first, and leaves the rest for a later window. It goes through the same `execute` path as a manual run, so revalidation, protections, referrer blocking, per-digest results, and audit stay identical; the run and its audit carry `trigger: scheduled` and the window. It does not run, and retries later in the window, when backup or garbage-collection maintenance is active, another lifecycle run holds the lock, or the policy version changes between evaluation and execution. Never let it bypass `LifecycleService.execute` or delete without a fresh preview.
+- Scheduled garbage collection uses the same `automation.GarbageCollector` as the administrator button (bounded drain, maintenance agent, audit, `garbage_collection_runs` history). It waits until every due retention job of the window has finished and no lifecycle lock is held, skips when no manifest was deleted since the last completed collection, and requires `GROM_REGISTRY_MAINTENANCE_SOCKET`; startup fails when `GROM_SCHEDULED_GC_ENABLED=true` without it. Keep it inside the window and never run it while a backup, restore, or other maintenance is active.
 - Lifecycle execution must reconcile with Distribution, revalidate every candidate immediately before deletion, and skip changed content. Saved previews bind to the current evaluator and policy versions and record the exact child digest set. A live index child cannot be selected independently, and an active untagged grace period prevents its inclusion in index deletion. Share the per-repository policy gate between lifecycle execution and both policy write paths for the single active Grom process. Read the repository's policies and policy version from the same database snapshot.
 - OCI subject/referrer relationships are inventoried and block lifecycle deletion in the current implementation. Do not add cascade deletion without an explicit policy and roadmap decision.
 - Deleting an image index may additionally delete only its untagged child manifests proven unreferenced by another live index, tag, or OCI referrer. Keep this distinct from forbidden OCI subject/referrer cascade deletion, expose the exact child set in the preview, and revalidate every digest before deletion.
 - Manual artifact deletion also blocks subjects with referrers and referrer artifacts. It must persist the operation, update inventory, and audit the outcome; do not bypass the application service from an HTTP handler.
-- Lifecycle manifest deletion and Distribution blob garbage collection remain separate operations.
+- Lifecycle manifest deletion and Distribution blob garbage collection remain separate operations; scheduling only orders them inside the same window.
 - Grom is a generic OCI registry, not only a container registry. OpenTofu
   modules, Helm charts, SBOMs, signatures, and arbitrary ORAS artifacts are
   supported first-class content. The `/v2/*` gateway must stay a transparent
@@ -341,7 +343,11 @@ or total capacity belongs to host/provider monitoring.
   before revealing the credential.
   Commit the repository-wide version check, editable retention replacement,
   and audit together. Preserve retention rules that also exclude tags from
-  lifecycle and all other policies. No destructive or administrative tools.
+  lifecycle and all other policies. The optional `schedule` argument of
+  `replace_retention_config` and `simulate_retention` reads and writes the
+  repository's opt-in scheduled-retention setting under the same version;
+  omitting it keeps the saved value so older clients behave as before. No
+  destructive or administrative tools: the agent never triggers a run.
   Visibility is explicit membership only (`systemAdmin=false`); retention
   configuration, simulation, lifecycle and deletion history require project
   Admin. Simulation uses recorded inventory and the shared evaluator, without

@@ -40,6 +40,7 @@ web interface for access, images, and recovery.
   - [Bind-mounted volumes](#bind-mounted-volumes)
 - [Operations](#operations)
   - [Backup and recovery](#backup-and-recovery)
+  - [Scheduled maintenance](#scheduled-maintenance)
   - [Releases and upgrades](#releases-and-upgrades)
 - [Compatibility policy](#compatibility-policy)
 - [Development](#development)
@@ -80,9 +81,12 @@ Writers can create a repository on first push. The UI shows repositories, tags,
 and manifests without giving registry clients delete permission. Archiving stops
 new pushes while keeping pulls available.
 
-Deletion and retention are previewed first and require explicit confirmation.
-Grom protects OCI subject/referrer relationships and never deletes OCI content
-when only a logical repository record is removed.
+Manual deletion and retention are previewed first and require explicit
+confirmation. Retention can also run unattended in a nightly maintenance window
+for repositories that opt in, followed by garbage collection; both are off by
+default (see [Scheduled maintenance](#scheduled-maintenance)). Grom protects OCI
+subject/referrer relationships and never deletes OCI content when only a
+logical repository record is removed.
 
 ## Installation
 
@@ -186,7 +190,7 @@ claude mcp add --transport http grom https://grom.example.com/mcp \
 | `list_lifecycle_runs`, `get_lifecycle_run`, `list_artifact_deletions` | Retention and deletion history (project Admin only) |
 | `get_retention_config` | Editable retention rules, rules with tag exclusions, and current policy version (project Admin only) |
 | `simulate_retention` | Per-digest decisions and counts for saved or proposed retention rules (project Admin only) |
-| `replace_retention_config` | Explicitly save editable retention rules (project Admin with the lifecycle configuration grant) |
+| `replace_retention_config` | Explicitly save editable retention rules and the scheduled-retention setting (project Admin with the lifecycle configuration grant) |
 
 The endpoint is stateless, so it works behind the same reverse proxy as the
 rest of Grom. For read-only agents, choose **Metadata only** (`"access":
@@ -240,9 +244,21 @@ once toward `keepLast`, and a digest stays if either limit retains it. With
 overlapping rules, any retain decision wins over eligibility and protections
 block deletion. Untagged grace applies across the repository and starts when
 the digest loses its final tag or is observed untagged as new or reappearing
-content. Saving rules never
-schedules or executes deletion. Artifact deletion and garbage collection
-remain separate web operations.
+content. Saving rules never executes deletion by itself. Artifact deletion
+and garbage collection remain separate web operations.
+
+Scheduled retention is part of the same configuration. `get_retention_config`
+returns a `schedule` object with `enabled`, `maxDeletionsPerRun`,
+`installationEnabled`, `effectiveMaxDeletionsPerRun` (capped by the
+installation limit), and `nextRunAt`. To opt in, add
+`"schedule": {"enabled": true, "maxDeletionsPerRun": 25}` to
+`replace_retention_config`; omitting `schedule` keeps the saved setting, so
+older clients keep working unchanged. `simulate_retention` accepts the same
+optional `schedule` proposal and adds `scheduledDeletionCount` and
+`deferredCount`: how many eligible digests the next scheduled run would delete
+and how many would wait for a later window. Scheduled runs happen only when
+the operator also enabled them for the installation
+(`installationEnabled: true`). No tool starts a run.
 
 ### Deployment profiles
 
@@ -305,6 +321,41 @@ For volume loss, start the same image in the loopback-only `recovery` profile
 (port `8081` by default). Recovery accepts only verified bundles and empty
 target volumes. Restored web sessions and reset links are invalidated on the
 first normal boot.
+
+### Scheduled maintenance
+
+Grom can run retention and garbage collection by itself once a day, inside a
+maintenance window. Both are off by default; enable them in the deployment
+environment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GROM_SCHEDULED_RETENTION_ENABLED` | `false` | Run retention for repositories that opt in. |
+| `GROM_SCHEDULED_RETENTION_MAX_DELETIONS` | `100` | Installation-wide cap on digests one repository run deletes (1–1000). |
+| `GROM_SCHEDULED_GC_ENABLED` | `false` | Run garbage collection after the window's retention runs. Requires the registry maintenance agent. |
+| `GROM_MAINTENANCE_WINDOW_START` | `03:00` | Daily window start, `HH:MM`. |
+| `GROM_MAINTENANCE_WINDOW_DURATION` | `2h` | Window length, from `1m` to `23h`. |
+| `GROM_MAINTENANCE_WINDOW_TIMEZONE` | `UTC` | IANA timezone of the window, such as `America/Sao_Paulo`. |
+
+A repository opts in from **Policies → Manage → Scheduled retention**, or
+through MCP. Its own per-run limit (default 50) applies together with the
+installation cap. In each window, every opted-in repository with an enabled
+retention policy gets one run. The run uses a fresh reconciled evaluation,
+revalidates every digest, and respects protected tags and OCI referrers
+exactly like a manual run. It deletes the oldest eligible digests up to
+the limit and leaves the rest for the next window. Runs are audited as the
+`grom` system principal with `trigger: scheduled`.
+
+A run waits for a later minute in the window while a backup, garbage
+collection, or another lifecycle run is active. It also waits when the policy
+changes during evaluation. Garbage collection starts only after the window's
+retention runs finish, uses the same brief write pause as the **Run garbage
+collection** button, and is skipped when nothing was deleted since the last
+collection. Each job runs at most once per window, even across restarts or
+several replicas. The repository page shows the schedule, next run, and last
+result. **Installation → Maintenance** shows the collection schedule and recent
+collections with reclaimed space and duration. Manual retention and collection
+keep working as before.
 
 ### Releases and upgrades
 
@@ -425,8 +476,8 @@ never edit generated code directly.
 The supported path is one active installation with local registry storage,
 Docker image push/pull, and generic OCI artifact push/pull through ORAS-based
 clients. High availability, S3 storage, replication, enterprise identity,
-automatic retention purging, and full audit browsing are outside the supported
-platform scope.
+retention purging outside the opt-in maintenance window, and full audit
+browsing are outside the supported platform scope.
 
 Registry clients never receive the OCI `delete` action, so `oras manifest
 delete` and equivalents are refused by design; delete artifacts through the web
