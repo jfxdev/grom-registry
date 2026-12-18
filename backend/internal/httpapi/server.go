@@ -1033,15 +1033,17 @@ func (s *Server) createServiceAccountToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var input struct {
-		Name      string     `json:"name"`
-		Access    string     `json:"access"`
-		ExpiresAt *time.Time `json:"expiresAt"`
+		Name            string     `json:"name"`
+		Access          string     `json:"access"`
+		ExpiresAt       *time.Time `json:"expiresAt"`
+		LifecycleConfig bool       `json:"lifecycleConfig"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	created, err := s.identity.CreateServiceAccountAPIToken(
-		r.Context(), foundation.ID(chi.URLParam(r, "id")), input.Name, input.Access, input.ExpiresAt,
+	created, err := s.identity.IssueServiceAccountAPIToken(
+		r.Context(), foundation.ID(chi.URLParam(r, "id")), input.Name,
+		identityapp.AccessKeyOptions{Access: input.Access, ExpiresAt: input.ExpiresAt, LifecycleConfig: input.LifecycleConfig},
 	)
 	if err != nil {
 		if errors.Is(err, identitydomain.ErrServiceAccountAccessKeyLimit) {
@@ -1051,7 +1053,9 @@ func (s *Server) createServiceAccountToken(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, http.StatusBadRequest, "invalid_token", err.Error())
 		return
 	}
-	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditAccessKeyCreated, constants.AuditResourceServiceAccount, foundation.ID(chi.URLParam(r, "id")), map[string]any{"tokenId": created.Token.ID, "access": created.Token.Access, "expiresAt": created.Token.ExpiresAt})
+	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditAccessKeyCreated, constants.AuditResourceServiceAccount,
+		foundation.ID(chi.URLParam(r, "id")), map[string]any{"tokenId": created.Token.ID, "access": created.Token.Access,
+			"expiresAt": created.Token.ExpiresAt, "lifecycleConfig": created.Token.LifecycleConfig})
 	writeJSON(w, http.StatusCreated, created)
 }
 

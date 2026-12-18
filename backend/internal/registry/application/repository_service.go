@@ -25,9 +25,10 @@ var ErrRepositoryNotArchived = errors.New("repository must be archived before re
 var ErrRepositoryNotEmpty = errors.New("repository still contains manifest inventory")
 
 type RepositoryService struct {
-	store         registrydomain.Store
-	existingProbe func(context.Context, string) (bool, error)
-	audit         AuditRecorder
+	store                      registrydomain.Store
+	existingProbe              func(context.Context, string) (bool, error)
+	audit                      AuditRecorder
+	retentionPolicyTransaction RetentionPolicyTransaction
 	// pendingCreationAudits maps a pull-through repository ID to the creation
 	// event that could not be recorded yet.
 	pendingCreationAudits sync.Map
@@ -60,8 +61,8 @@ func (s *RepositoryService) Create(
 	if len(name) > 255 || len(description) > 500 {
 		return nil, fmt.Errorf("repository path or description is too long")
 	}
-	if len(policies) > 16 {
-		return nil, fmt.Errorf("a repository can define at most 16 policies")
+	if err := validatePolicies(policies); err != nil {
+		return nil, err
 	}
 	if exists, err := s.store.RepositoryExists(ctx, projectID, name); err != nil {
 		return nil, err
@@ -72,9 +73,6 @@ func (s *RepositoryService) Create(
 	now := time.Now().UTC()
 	repositoryID := foundation.NewID()
 	for i := range policies {
-		if err := validatePolicy(&policies[i]); err != nil {
-			return nil, fmt.Errorf("policy %d: %w", i+1, err)
-		}
 		policies[i].ID = foundation.NewID()
 		policies[i].RepositoryID = repositoryID
 		policies[i].Version = 1
@@ -532,6 +530,18 @@ func (s *RepositoryService) EvaluateDeletion(
 		return true, fmt.Errorf("a deletion reason is required by repository policy")
 	}
 	return requiresReason, nil
+}
+
+func validatePolicies(policies []registrydomain.Policy) error {
+	if len(policies) > 16 {
+		return fmt.Errorf("a repository can define at most 16 policies")
+	}
+	for i := range policies {
+		if err := validatePolicy(&policies[i]); err != nil {
+			return fmt.Errorf("policy %d: %w", i+1, err)
+		}
+	}
+	return nil
 }
 
 func validatePolicy(policy *registrydomain.Policy) error {

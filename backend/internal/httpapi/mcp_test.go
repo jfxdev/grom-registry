@@ -12,8 +12,11 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/uptrace/bun"
 
 	auditapp "github.com/jfxdev/grom/backend/internal/audit/application"
+	auditdomain "github.com/jfxdev/grom/backend/internal/audit/domain"
+	auditstore "github.com/jfxdev/grom/backend/internal/audit/infrastructure/persistence/bun"
 	"github.com/jfxdev/grom/backend/internal/constants"
 	"github.com/jfxdev/grom/backend/internal/foundation"
 	identityapp "github.com/jfxdev/grom/backend/internal/identity/application"
@@ -29,22 +32,25 @@ import (
 )
 
 const (
+	mcpOldDigest     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	mcpSubjectDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	mcpSBOMDigest    = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
 type mcpTestStack struct {
-	server      *Server
-	audit       *serverTestAuditStore
-	maintenance *maintenance.Controller
-	identity    *identityapp.Service
-	readerKey   string
-	accountID   foundation.ID
-	keyID       foundation.ID
-	adminRef    foundation.PrincipalRef
-	projects    *projectapp.Service
-	registry    *registryapp.RepositoryService
-	store       *registrystore.Store
+	server       *Server
+	audit        *serverTestAuditStore
+	maintenance  *maintenance.Controller
+	identity     *identityapp.Service
+	readerKey    string
+	accountID    foundation.ID
+	keyID        foundation.ID
+	adminRef     foundation.PrincipalRef
+	projects     *projectapp.Service
+	registry     *registryapp.RepositoryService
+	store        *registrystore.Store
+	db           *bun.DB
+	adminSession string
 }
 
 func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
@@ -62,7 +68,7 @@ func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
 	if err := identity.BootstrapAdmin(ctx, "admin@example.com", "admin", "secret-password"); err != nil {
 		t.Fatal(err)
 	}
-	_, admin, err := identity.Login(ctx, "admin@example.com", "secret-password")
+	adminSession, admin, err := identity.Login(ctx, "admin@example.com", "secret-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +93,11 @@ func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
 	}
 	store := registrystore.New(db)
 	repositories := registryapp.NewRepositoryService(store)
+	repositories.SetRetentionPolicyTransaction(func(ctx context.Context, write func(context.Context, registrydomain.RetentionPolicyWriter, registryapp.AuditRecorder) error) error {
+		return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return write(ctx, registrystore.New(tx), auditapp.New(auditstore.New(tx)))
+		})
+	})
 	inventory := registryapp.NewInventoryService(store)
 	alpha, err := projects.Find(ctx, "alpha")
 	if err != nil {
@@ -123,7 +134,7 @@ func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
 	return &mcpTestStack{
 		server: server, audit: auditStore, maintenance: controller, identity: identity,
 		readerKey: key.Secret, accountID: account.ID, keyID: key.Token.ID,
-		adminRef: adminRef, projects: projects, registry: repositories, store: store,
+		adminRef: adminRef, projects: projects, registry: repositories, store: store, db: db, adminSession: adminSession,
 	}
 }
 
@@ -267,12 +278,17 @@ func (b bearerTransport) RoundTrip(request *http.Request) (*http.Response, error
 
 func connectMCP(t *testing.T, stack *mcpTestStack) *mcpsdk.ClientSession {
 	t.Helper()
+	return connectMCPWithKey(t, stack, stack.readerKey)
+}
+
+func connectMCPWithKey(t *testing.T, stack *mcpTestStack, key string) *mcpsdk.ClientSession {
+	t.Helper()
 	httpServer := httptest.NewServer(stack.server.Handler())
 	t.Cleanup(httpServer.Close)
 	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "grom-test", Version: "test"}, nil)
 	session, err := client.Connect(context.Background(), &mcpsdk.StreamableClientTransport{
 		Endpoint:             httpServer.URL + constants.MCPPath,
-		HTTPClient:           &http.Client{Transport: bearerTransport{token: stack.readerKey}},
+		HTTPClient:           &http.Client{Transport: bearerTransport{token: key}},
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -280,6 +296,248 @@ func connectMCP(t *testing.T, stack *mcpTestStack) *mcpsdk.ClientSession {
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	return session
+}
+
+func TestMCPRetentionConfigurationRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	stack := newMCPTestStack(t, 20)
+	account := foundation.PrincipalRef{Kind: constants.PrincipalServiceAccount, ID: stack.accountID}
+	if err := stack.projects.SetMembership(ctx, stack.adminRef, true, "alpha", account, constants.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	issue := func(input string, wantStatus int) identityapp.CreatedToken {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "https://grom.example/api/v1/service-accounts/"+stack.accountID.String()+"/tokens", strings.NewReader(input))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", "https://grom.example")
+		request.AddCookie(&http.Cookie{Name: constants.SessionCookieName, Value: stack.adminSession})
+		response := httptest.NewRecorder()
+		stack.server.Handler().ServeHTTP(response, request)
+		if response.Code != wantStatus {
+			t.Fatalf("issue access key: got %d, want %d", response.Code, wantStatus)
+		}
+		var key identityapp.CreatedToken
+		if wantStatus == http.StatusCreated {
+			if err := json.Unmarshal(response.Body.Bytes(), &key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return key
+	}
+	issue(`{"name":"invalid","access":"registry","lifecycleConfig":true}`, http.StatusBadRequest)
+	issue(`{"name":"invalid","access":"metadata","lifecycleConfiguration":true}`, http.StatusBadRequest)
+	key := issue(`{"name":"retention","access":"metadata","lifecycleConfig":true}`, http.StatusCreated)
+	readonly := issue(`{"name":"read-only","access":"metadata"}`, http.StatusCreated)
+	if !key.Token.LifecycleConfig || readonly.Token.LifecycleConfig {
+		t.Fatal("key grant was not returned as provisioned")
+	}
+	if _, err := stack.identity.AuthenticateRegistry(ctx, "agent", key.Secret); err != identityapp.ErrRegistryAccessNotGranted {
+		t.Fatalf("lifecycle key registry access = %v", err)
+	}
+	project, err := stack.projects.Find(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, err := stack.registry.Find(ctx, project.ID, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	if err := stack.store.UpsertManifestObservation(ctx, repository.ID, registrydomain.ManifestObservation{
+		Digest: mcpOldDigest, Tag: "v-old", PushedAt: &old,
+	}, old); err != nil {
+		t.Fatal(err)
+	}
+	days := 2
+	before, err := stack.registry.ReplacePolicies(ctx, project.ID, repository.ID, repository.PolicyVersion, []registrydomain.Policy{
+		{Type: constants.RepositoryPolicyTagProtection, Enabled: true, PreventDeletion: true, TagPatterns: []string{"prod"}},
+		{Type: constants.RepositoryPolicyRetention, Enabled: true, ExcludeFromLifecycle: true, TagPatterns: []string{"stable-*"}, ExpireAfterDays: &days},
+	}, stack.adminRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connectMCPWithKey(t, stack, key.Secret)
+	call := func(session *mcpsdk.ClientSession, tool string, args any) (*mcpsdk.CallToolResult, error) {
+		return session.CallTool(ctx, &mcpsdk.CallToolParams{Name: tool, Arguments: args})
+	}
+	read := func(session *mcpsdk.ClientSession, tool string, args any, output any) {
+		t.Helper()
+		result, err := call(session, tool, args)
+		if err != nil || result.IsError {
+			t.Fatalf("%s: err=%v, result=%#v", tool, err, result)
+		}
+		raw, _ := json.Marshal(result.StructuredContent)
+		if err := json.Unmarshal(raw, output); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantToolError := func(session *mcpsdk.ClientSession, tool string, args any, message string) string {
+		t.Helper()
+		result, err := call(session, tool, args)
+		if err != nil || !result.IsError || len(result.Content) != 1 {
+			t.Fatalf("%s: expected a tool error, err=%v result=%#v", tool, err, result)
+		}
+		got := result.Content[0].(*mcpsdk.TextContent).Text
+		if !strings.Contains(got, message) {
+			t.Fatalf("%s: want %q in %q", tool, message, got)
+		}
+		return got
+	}
+	base := mcp.RepositoryInput{Project: "alpha", Repository: "api"}
+	var config mcp.RetentionConfig
+	read(session, "get_retention_config", base, &config)
+	if !config.CanSave || config.PolicyVersion != before.PolicyVersion || len(config.Rules) != 0 || len(config.FixedRules) != 1 {
+		t.Fatalf("initial config = %#v", config)
+	}
+	version := config.PolicyVersion
+	rules := []mcp.RetentionRule{{Enabled: true, TagPatterns: []string{"v*"}, ExpireAfterDays: &days}}
+	change := mcp.ReplaceRetentionInput{RepositoryInput: base, ExpectedVersion: version, Rules: rules}
+	for _, secret := range []string{stack.readerKey, readonly.Secret} {
+		readOnlySession := connectMCPWithKey(t, stack, secret)
+		read(readOnlySession, "get_retention_config", base, &config)
+		if config.CanSave {
+			t.Fatal("a key without the grant can save")
+		}
+		wantToolError(readOnlySession, "replace_retention_config", change, "lifecycle configuration grant is required")
+	}
+	hidden := change
+	hidden.Project = "beta"
+	hiddenMessage := wantToolError(session, "replace_retention_config", hidden, "project not found")
+	hidden.Project = "missing"
+	if missing := wantToolError(session, "replace_retention_config", hidden, "project not found"); missing != hiddenMessage {
+		t.Fatal("hidden and missing projects report different errors")
+	}
+
+	var draft mcp.RetentionSimulation
+	read(session, "simulate_retention", mcp.SimulateRetentionInput{RepositoryInput: base, ExpectedVersion: &version, Rules: &rules, Limit: 1}, &draft)
+	if draft.EligibleCount != 1 || draft.BlockedCount != 2 || len(draft.Items) != 1 || draft.NextAfterDigest != mcpSubjectDigest {
+		t.Fatalf("draft simulation = %#v", draft)
+	}
+	var next mcp.RetentionSimulation
+	read(session, "simulate_retention", mcp.SimulateRetentionInput{RepositoryInput: base, ExpectedVersion: &version, Rules: &rules, AfterDigest: draft.NextAfterDigest}, &next)
+	if len(next.Items) != 2 || next.Items[0].Digest != mcpSBOMDigest || next.Items[1].Digest != mcpOldDigest ||
+		next.Items[1].Decision != constants.LifecycleDecisionEligible || next.NextAfterDigest != "" {
+		t.Fatalf("simulation second page = %#v", next)
+	}
+	invalidRules := []mcp.RetentionRule{{Enabled: true, TagPatterns: []string{"["}, ExpireAfterDays: &days}}
+	wantToolError(session, "simulate_retention", mcp.SimulateRetentionInput{RepositoryInput: base, ExpectedVersion: &version, Rules: &invalidRules}, "invalid retention rules")
+	read(session, "get_retention_config", base, &config)
+	if config.PolicyVersion != version || len(config.Rules) != 0 {
+		t.Fatalf("simulation saved a draft: %#v", config)
+	}
+
+	type attempt struct {
+		result *mcpsdk.CallToolResult
+		err    error
+	}
+	attempts := make(chan attempt, 2)
+	for range 2 {
+		go func() {
+			result, err := call(session, "replace_retention_config", change)
+			attempts <- attempt{result, err}
+		}()
+	}
+	savedCount := 0
+	for range 2 {
+		result := <-attempts
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		if !result.result.IsError {
+			savedCount++
+		} else if message := result.result.Content[0].(*mcpsdk.TextContent).Text; !strings.Contains(message, "expectedVersion") {
+			t.Fatalf("unexpected concurrent save error: %s", message)
+		}
+	}
+	if savedCount != 1 {
+		t.Fatalf("concurrent saves committed %d times", savedCount)
+	}
+	read(session, "get_retention_config", base, &config)
+	if config.PolicyVersion != version+1 || len(config.Rules) != 1 || *config.Rules[0].ExpireAfterDays != days {
+		t.Fatalf("saved config = %#v", config)
+	}
+	var saved mcp.RetentionSimulation
+	read(session, "simulate_retention", mcp.SimulateRetentionInput{RepositoryInput: base}, &saved)
+	if saved.BlockedCount != draft.BlockedCount || saved.EligibleCount != draft.EligibleCount {
+		t.Fatalf("saved simulation = %#v; draft = %#v", saved, draft)
+	}
+	stored, err := stack.registry.Find(ctx, project.ID, "api")
+	if err != nil || len(stored.Policies) != 3 {
+		t.Fatalf("untouched policies have changed: %#v, %v", stored, err)
+	}
+	for _, policy := range before.Policies {
+		found := false
+		for _, current := range stored.Policies {
+			if current.ID == policy.ID && current.Type == policy.Type && current.Version == policy.Version {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("untouched policy %s was replaced", policy.ID)
+		}
+	}
+	audits, err := auditstore.New(stack.db).List(ctx, auditdomain.Filter{Action: constants.AuditRepositoryPoliciesUpdated}, foundation.PageRequest{Limit: 10})
+	if err != nil || len(audits.Items) != 1 {
+		t.Fatalf("policy replacement audit = %#v, %v", audits.Items, err)
+	}
+	event := audits.Items[0]
+	if event.ActorID != account.ID || event.ResourceID != repository.ID ||
+		!strings.Contains(string(event.Metadata), key.Token.ID.String()) || strings.Contains(string(event.Metadata), key.Secret) {
+		t.Fatalf("invalid policy audit metadata: %s", event.Metadata)
+	}
+
+	if _, err := stack.db.ExecContext(ctx, `CREATE TRIGGER reject_policy_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'test rejects audit'); END`); err != nil {
+		t.Fatal(err)
+	}
+	clear := mcp.ReplaceRetentionInput{RepositoryInput: base, ExpectedVersion: config.PolicyVersion, Rules: []mcp.RetentionRule{}}
+	wantToolError(session, "replace_retention_config", clear, "temporarily unavailable")
+	read(session, "get_retention_config", base, &config)
+	if config.PolicyVersion != clear.ExpectedVersion || len(config.Rules) != 1 {
+		t.Fatalf("audit failure changed repository policies: %#v", config)
+	}
+	if _, err := stack.db.ExecContext(ctx, "DROP TRIGGER reject_policy_audit"); err != nil {
+		t.Fatal(err)
+	}
+	read(session, "replace_retention_config", clear, &config)
+	if len(config.Rules) != 0 || len(config.FixedRules) != 1 || config.PolicyVersion != clear.ExpectedVersion+1 {
+		t.Fatalf("explicit clear removed fixed rules or failed to clear editable rules: %#v", config)
+	}
+
+	viewer, err := stack.identity.CreateUser(ctx, "viewer@example.com", "viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stack.identity.CompletePasswordReset(ctx, viewer.RegistrationLink.Token, "viewer-test-password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stack.identity.PromoteUserToSystemViewer(ctx, viewer.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.projects.SetMembership(ctx, stack.adminRef, true, "alpha", foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: viewer.User.ID}, constants.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	viewerKey, err := stack.identity.CreateViewerRegistryToken(ctx, viewer.User.ID, "viewer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change.ExpectedVersion = config.PolicyVersion
+	wantToolError(connectMCPWithKey(t, stack, viewerKey.Secret), "replace_retention_config", change, "lifecycle configuration grant is required")
+
+	if err := stack.projects.SetMembership(ctx, stack.adminRef, true, "alpha", account, constants.RoleWriter); err != nil {
+		t.Fatal(err)
+	}
+	wantToolError(session, "replace_retention_config", change, "project not found")
+	if err := stack.identity.RevokeServiceAccountAPIToken(ctx, stack.accountID, key.Token.ID); err != nil {
+		t.Fatal(err)
+	}
+	expired := issue(`{"name":"expired","access":"metadata","lifecycleConfig":true,"expiresAt":"2020-01-01T00:00:00Z"}`, http.StatusCreated)
+	for _, inactive := range []string{key.Secret, expired.Secret} {
+		response := httptest.NewRecorder()
+		stack.server.Handler().ServeHTTP(response, mcpRequest(mcpInitialize, map[string]string{"Authorization": "Bearer " + inactive}))
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("inactive grant returned HTTP %d", response.Code)
+		}
+	}
 }
 
 func TestMCPEndToEndWithAServiceAccountKey(t *testing.T) {

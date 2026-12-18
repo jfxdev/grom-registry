@@ -389,12 +389,26 @@ func (s *Service) DisableServiceAccount(ctx context.Context, id foundation.ID) e
 }
 
 func (s *Service) CreateServiceAccountAPIToken(ctx context.Context, serviceAccountID foundation.ID, name, access string, expiresAt *time.Time) (*CreatedToken, error) {
+	return s.IssueServiceAccountAPIToken(ctx, serviceAccountID, name, AccessKeyOptions{Access: access, ExpiresAt: expiresAt})
+}
+
+type AccessKeyOptions struct {
+	Access          string
+	ExpiresAt       *time.Time
+	LifecycleConfig bool
+}
+
+func (s *Service) IssueServiceAccountAPIToken(ctx context.Context, serviceAccountID foundation.ID, name string, options AccessKeyOptions) (*CreatedToken, error) {
+	access := options.Access
 	switch access {
 	case "":
 		access = constants.APITokenAccessRegistry
 	case constants.APITokenAccessRegistry, constants.APITokenAccessMetadata:
 	default:
 		return nil, ErrInvalidAccessKeyAccess
+	}
+	if options.LifecycleConfig && access != constants.APITokenAccessMetadata {
+		return nil, fmt.Errorf("the lifecycle configuration grant requires metadata access")
 	}
 	if _, err := s.repository.FindServiceAccountByID(ctx, serviceAccountID); err != nil {
 		return nil, err
@@ -415,8 +429,8 @@ func (s *Service) CreateServiceAccountAPIToken(ctx context.Context, serviceAccou
 	token := identity.APIToken{
 		ID: foundation.NewID(), PublicID: publicID, ServiceAccountID: serviceAccountID,
 		Principal: foundation.PrincipalRef{Kind: constants.PrincipalServiceAccount, ID: serviceAccountID},
-		Name:      strings.TrimSpace(name), Access: access, SecretHash: hash,
-		CreatedAt: now, ExpiresAt: expiresAt,
+		Name:      strings.TrimSpace(name), Access: access, SecretHash: hash, LifecycleConfig: options.LifecycleConfig,
+		CreatedAt: now, ExpiresAt: options.ExpiresAt,
 	}
 	if token.Name == "" {
 		return nil, fmt.Errorf("token name is required")
@@ -524,19 +538,31 @@ func (s *Service) AuthenticateRegistry(ctx context.Context, username, rawToken s
 // still resolves only to an existing service account or installation viewer,
 // and both registry and metadata keys are accepted.
 func (s *Service) AuthenticateAPIToken(ctx context.Context, rawToken string) (foundation.PrincipalRef, error) {
+	key, err := s.AuthenticateMCP(ctx, rawToken)
+	return key.Principal, err
+}
+
+type MCPAccessKey struct {
+	ID              foundation.ID
+	Principal       foundation.PrincipalRef
+	LifecycleConfig bool
+}
+
+func (s *Service) AuthenticateMCP(ctx context.Context, rawToken string) (MCPAccessKey, error) {
 	owner, err := s.verifyAPIToken(ctx, rawToken)
 	if err != nil {
-		return foundation.PrincipalRef{}, ErrUnauthenticated
+		return MCPAccessKey{}, ErrUnauthenticated
 	}
 	_ = s.repository.TouchAPIToken(ctx, owner.tokenID)
-	return owner.principal, nil
+	return MCPAccessKey{ID: owner.tokenID, Principal: owner.principal, LifecycleConfig: owner.lifecycleConfig}, nil
 }
 
 type apiTokenOwner struct {
-	tokenID   foundation.ID
-	principal foundation.PrincipalRef
-	username  string
-	access    string
+	tokenID         foundation.ID
+	principal       foundation.PrincipalRef
+	username        string
+	access          string
+	lifecycleConfig bool
 }
 
 func (s *Service) verifyAPIToken(ctx context.Context, rawToken string) (apiTokenOwner, error) {
@@ -545,7 +571,7 @@ func (s *Service) verifyAPIToken(ctx context.Context, rawToken string) (apiToken
 		return apiTokenOwner{}, ErrUnauthenticated
 	}
 	token, err := s.repository.FindAPITokenByPublicID(ctx, publicID)
-	if err != nil || token.RevokedAt != nil || (token.ExpiresAt != nil && time.Now().UTC().After(*token.ExpiresAt)) {
+	if err != nil || token.RevokedAt != nil || (token.ExpiresAt != nil && !time.Now().UTC().Before(*token.ExpiresAt)) {
 		return apiTokenOwner{}, ErrUnauthenticated
 	}
 	if !s.apiKeyCache.verify(token.ID.String(), token.SecretHash, secret, s.verifySecret) {
@@ -558,7 +584,8 @@ func (s *Service) verifyAPIToken(ctx context.Context, rawToken string) (apiToken
 		if err != nil {
 			return apiTokenOwner{}, ErrUnauthenticated
 		}
-		return apiTokenOwner{tokenID: token.ID, principal: principal, username: account.Username, access: token.Access}, nil
+		return apiTokenOwner{tokenID: token.ID, principal: principal, username: account.Username, access: token.Access,
+			lifecycleConfig: token.Access == constants.APITokenAccessMetadata && token.LifecycleConfig}, nil
 	case constants.PrincipalUser:
 		user, err := s.repository.FindUserByID(ctx, principal.ID)
 		if err != nil || !user.SystemViewer {

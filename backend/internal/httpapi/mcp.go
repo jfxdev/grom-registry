@@ -12,10 +12,11 @@ import (
 
 func (s *Server) newMCPHandler(version string) http.Handler {
 	deps := mcp.Deps{
-		Projects:      s.projects,
-		Repositories:  s.repositories,
-		PolicyPresets: registryapp.PolicyPresets,
-		Logger:        s.logger,
+		Projects:        s.projects,
+		Repositories:    s.repositories,
+		RetentionWriter: s.repositories,
+		PolicyPresets:   registryapp.PolicyPresets,
+		Logger:          s.logger,
 	}
 	// Typed nil service pointers would become non-nil interfaces; leave the
 	// optional readers unset so the tools report them as unavailable.
@@ -24,6 +25,7 @@ func (s *Server) newMCPHandler(version string) http.Handler {
 	}
 	if s.lifecycle != nil {
 		deps.Lifecycle = s.lifecycle
+		deps.RetentionSimulator = s.lifecycle
 	}
 	if s.artifactDeletions != nil {
 		deps.Deletions = s.artifactDeletions
@@ -48,13 +50,13 @@ func (s *Server) requireAPITokenBearer(next http.Handler) http.Handler {
 			s.rejectMCPAuthentication(w, r, limiterKey, "missing_bearer_token", "API access key required")
 			return
 		}
-		principal, err := s.identity.AuthenticateAPIToken(r.Context(), rawToken)
+		key, err := s.identity.AuthenticateMCP(r.Context(), rawToken)
 		if err != nil {
 			s.rejectMCPAuthentication(w, r, limiterKey, "invalid_credentials", "Invalid API access key")
 			return
 		}
 		s.registryLimiter.success(limiterKey)
-		next.ServeHTTP(w, r.WithContext(mcp.WithPrincipal(r.Context(), principal)))
+		next.ServeHTTP(w, r.WithContext(mcp.WithAccessKey(r.Context(), key.Principal, key.ID, key.LifecycleConfig)))
 	})
 }
 

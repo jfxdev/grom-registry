@@ -67,7 +67,7 @@ const (
 	LifecycleDecisionEligible = "eligible"
 	LifecycleDecisionRetained = "retained"
 	LifecycleDecisionBlocked  = "blocked"
-	LifecycleEvaluatorVersion = 2
+	LifecycleEvaluatorVersion = 3
 
 	LifecyclePreviewReady     = "ready"
 	LifecyclePreviewExecuting = "executing"

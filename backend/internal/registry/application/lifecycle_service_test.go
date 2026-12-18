@@ -366,6 +366,111 @@ func TestEvaluateLifecycleIgnoresProtectionWithoutTagPatterns(t *testing.T) {
 	}
 }
 
+func TestLifecycleRetentionPrecedenceAndIndexChildren(t *testing.T) {
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	old, young := now.Add(-10*24*time.Hour), now.Add(-24*time.Hour)
+	one, two, five := 1, 2, 5
+	policies := []registrydomain.Policy{
+		{Type: constants.RepositoryPolicyRetention, Enabled: true, TagPatterns: []string{"dev-*"}, KeepLast: &two, ExpireAfterDays: &five, UntaggedGraceDays: &two},
+		{Type: constants.RepositoryPolicyRetention, Enabled: true, TagPatterns: []string{"stable-*"}, KeepLast: &one, UntaggedGraceDays: &five},
+		{Type: constants.RepositoryPolicyRetention, Enabled: true, TagPatterns: []string{"feature-*"}, KeepLast: &one, ExpireAfterDays: &five},
+		{Type: constants.RepositoryPolicyTagProtection, Enabled: true, TagPatterns: []string{"prod"}, PreventDeletion: true},
+	}
+	inventory := []registrydomain.ManifestInventory{
+		{Digest: "sha256:new", State: constants.InventoryStateActive, Tags: []string{"dev-new", "dev-alias"}, FirstSeenAt: young},
+		{Digest: "sha256:c-stable", State: constants.InventoryStateActive, Tags: []string{"dev-old", "stable-1"}, FirstSeenAt: old},
+		{Digest: "sha256:b-keep", State: constants.InventoryStateActive, Tags: []string{"dev-keep"}, FirstSeenAt: old},
+		{Digest: "sha256:d-old", State: constants.InventoryStateActive, Tags: []string{"dev-stale"}, FirstSeenAt: old},
+		{Digest: "sha256:e-protected", State: constants.InventoryStateActive, Tags: []string{"dev-old-2", "prod"}, FirstSeenAt: old},
+		{Digest: "sha256:f-old", State: constants.InventoryStateUntagged, FirstSeenAt: old, UntaggedAt: &old},
+		{Digest: "sha256:g-inside-grace", State: constants.InventoryStateUntagged, FirstSeenAt: old, UntaggedAt: &young},
+		{Digest: "sha256:h-child", State: constants.InventoryStateUntagged, FirstSeenAt: old, UntaggedAt: &old},
+		{Digest: "sha256:i-index", State: constants.InventoryStateActive, Tags: []string{"dev-index"}, FirstSeenAt: old,
+			Platforms: []registrydomain.ManifestPlatform{{Digest: "sha256:g-inside-grace"}, {Digest: "sha256:h-child"}}},
+		{Digest: "sha256:j-missing-referrer", State: constants.InventoryStateMissing, SubjectDigest: "sha256:d-old"},
+		{Digest: "sha256:k-feature-newer", State: constants.InventoryStateActive, Tags: []string{"feature-2"}, FirstSeenAt: young},
+		{Digest: "sha256:l-feature-young", State: constants.InventoryStateActive, Tags: []string{"feature-1"}, FirstSeenAt: young.Add(-time.Hour)},
+	}
+	items, err := evaluateLifecycle(policies, inventory, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := map[string]string{
+		"sha256:new": constants.LifecycleDecisionRetained, "sha256:b-keep": constants.LifecycleDecisionRetained,
+		"sha256:c-stable": constants.LifecycleDecisionRetained, "sha256:d-old": constants.LifecycleDecisionEligible,
+		"sha256:e-protected": constants.LifecycleDecisionBlocked, "sha256:f-old": constants.LifecycleDecisionEligible,
+		"sha256:g-inside-grace": constants.LifecycleDecisionBlocked, "sha256:h-child": constants.LifecycleDecisionBlocked,
+		"sha256:i-index":         constants.LifecycleDecisionEligible,
+		"sha256:k-feature-newer": constants.LifecycleDecisionRetained, "sha256:l-feature-young": constants.LifecycleDecisionRetained,
+	}
+	if len(items) != len(expect) {
+		t.Fatalf("unexpected decisions: %#v", items)
+	}
+	for _, item := range items {
+		if item.Decision != expect[item.Digest] {
+			t.Errorf("%s = %s, want %s (%v)", item.Digest, item.Decision, expect[item.Digest], item.Reasons)
+		}
+		if item.Digest == "sha256:i-index" && !equalStrings(item.ChildDigests, []string{"sha256:h-child"}) {
+			t.Errorf("index child preview = %v", item.ChildDigests)
+		}
+	}
+}
+
+type lifecycleNewAliasDistribution struct {
+	lifecycleExecutionDistribution
+}
+
+func (d *lifecycleNewAliasDistribution) ListRepositoryTags(ctx context.Context, repository string) ([]string, error) {
+	_, err := d.lifecycleExecutionDistribution.ListRepositoryTags(ctx, repository)
+	if d.listTagsCalls == 1 {
+		return []string{"dev-old"}, err
+	}
+	return []string{"dev-old", "prod"}, err
+}
+
+func TestLifecycleExecutionSkipsNewAliasAndStalePreview(t *testing.T) {
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+	one := 1
+	repository := &registrydomain.Repository{
+		ID: foundation.NewID(), ProjectID: foundation.NewID(), Name: "api", PolicyVersion: 2,
+		Policies: []registrydomain.Policy{
+			{Type: constants.RepositoryPolicyRetention, Enabled: true, TagPatterns: []string{"dev-*"}, ExpireAfterDays: &one},
+			{Type: constants.RepositoryPolicyTagProtection, Enabled: true, TagPatterns: []string{"prod"}, PreventDeletion: true},
+		},
+	}
+	inventory := []registrydomain.ManifestInventory{{
+		Digest: "sha256:old", Tags: []string{"dev-old"}, State: constants.InventoryStateActive, FirstSeenAt: old,
+	}}
+	items, err := evaluateLifecycle(repository.Policies, inventory, now)
+	if err != nil || len(items) != 1 || items[0].Decision != constants.LifecycleDecisionEligible {
+		t.Fatalf("unexpected preview: %v, %v", items, err)
+	}
+	store := &lifecycleExecutionStore{
+		repository: repository, inventory: inventory,
+		preview: &registrydomain.LifecyclePreview{
+			ID: foundation.NewID(), RepositoryID: repository.ID, PolicyVersion: 1, EvaluatorVersion: constants.LifecycleEvaluatorVersion,
+			Status: constants.LifecyclePreviewReady, ExpiresAt: now.Add(time.Hour), Items: items,
+		},
+	}
+	distribution := &lifecycleNewAliasDistribution{lifecycleExecutionDistribution{manifests: map[string]*ManifestMetadata{
+		"dev-old": {Digest: "sha256:old"}, "prod": {Digest: "sha256:old"}, "sha256:old": {Digest: "sha256:old"},
+	}}}
+	inventoryService := NewInventoryService(store)
+	inventoryService.SetDistribution(distribution)
+	service := NewLifecycleService(store, inventoryService, distribution, nil)
+	service.now = func() time.Time { return now }
+	actor := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}
+	if _, err := service.Execute(context.Background(), repository.ProjectID, "demo", store.preview.ID, "test", actor); err == nil || distribution.listTagsCalls != 0 {
+		t.Fatalf("stale policy versions must be rejected before reconciliation: %v", err)
+	}
+	store.preview.PolicyVersion = repository.PolicyVersion
+	run, err := service.Execute(context.Background(), repository.ProjectID, "demo", store.preview.ID, "test", actor)
+	if err != nil || len(run.Items) != 1 || run.Items[0].Status != constants.LifecycleItemSkipped || distribution.deletionCalls != 0 {
+		t.Fatalf("new protected alias was not safely skipped: %#v, %v", run, err)
+	}
+}
+
 func TestLifecycleExecutionReconcilesOnceAndRevalidatesEachCandidate(t *testing.T) {
 	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
 	projectID := foundation.NewID()
@@ -395,7 +500,8 @@ func TestLifecycleExecutionReconcilesOnceAndRevalidatesEachCandidate(t *testing.
 		},
 		preview: &registrydomain.LifecyclePreview{
 			ID: previewID, RepositoryID: repositoryID,
-			Status: constants.LifecyclePreviewReady, ExpiresAt: now.Add(time.Hour),
+			EvaluatorVersion: constants.LifecycleEvaluatorVersion,
+			Status:           constants.LifecyclePreviewReady, ExpiresAt: now.Add(time.Hour),
 			Items: previewItems,
 		},
 		inventory: inventory,
@@ -491,7 +597,8 @@ func TestLifecycleExecutionDoesNotReachDistributionWhenStartAuditFails(t *testin
 		},
 		preview: &registrydomain.LifecyclePreview{
 			ID: previewID, RepositoryID: repositoryID,
-			Status: constants.LifecyclePreviewReady, ExpiresAt: now.Add(time.Hour),
+			EvaluatorVersion: constants.LifecycleEvaluatorVersion,
+			Status:           constants.LifecyclePreviewReady, ExpiresAt: now.Add(time.Hour),
 			Items: previewItems,
 		},
 		inventory: inventory,

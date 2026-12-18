@@ -29,10 +29,12 @@ import (
 	projectapp "github.com/jfxdev/grom/backend/internal/projects/application"
 	projectstore "github.com/jfxdev/grom/backend/internal/projects/infrastructure/persistence/bun"
 	registryapp "github.com/jfxdev/grom/backend/internal/registry/application"
+	registrydomain "github.com/jfxdev/grom/backend/internal/registry/domain"
 	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/distribution"
 	registrystore "github.com/jfxdev/grom/backend/internal/registry/infrastructure/persistence/bun"
 	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/signing"
 	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/upstream"
+	"github.com/uptrace/bun"
 )
 
 var version = "dev"
@@ -92,6 +94,11 @@ func run(logger *slog.Logger) error {
 	repositoryService := registryapp.NewRepositoryService(registryRepository)
 	auditService := auditapp.New(auditstore.New(db))
 	repositoryService.SetAuditRecorder(auditService)
+	repositoryService.SetRetentionPolicyTransaction(func(ctx context.Context, write func(context.Context, registrydomain.RetentionPolicyWriter, registryapp.AuditRecorder) error) error {
+		return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return write(ctx, registrystore.New(tx), auditapp.New(auditstore.New(tx)))
+		})
+	})
 	inventoryService := registryapp.NewInventoryService(registryRepository)
 	maintenanceController := maintenance.New()
 	var backupManager *backup.Manager

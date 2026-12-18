@@ -29,18 +29,19 @@ type serviceAccountModel struct {
 }
 
 type apiTokenModel struct {
-	bun.BaseModel `bun:"table:api_tokens,alias:t"`
-	ID            string     `bun:"id,pk"`
-	PublicID      string     `bun:"public_id,notnull,unique"`
-	PrincipalKind string     `bun:"principal_kind,notnull"`
-	PrincipalID   string     `bun:"principal_id,notnull"`
-	Name          string     `bun:"name,notnull"`
-	Access        string     `bun:"access,notnull"`
-	SecretHash    string     `bun:"secret_hash,notnull"`
-	CreatedAt     time.Time  `bun:"created_at,notnull"`
-	ExpiresAt     *time.Time `bun:"expires_at"`
-	LastUsedAt    *time.Time `bun:"last_used_at"`
-	RevokedAt     *time.Time `bun:"revoked_at"`
+	bun.BaseModel   `bun:"table:api_tokens,alias:t"`
+	ID              string     `bun:"id,pk"`
+	PublicID        string     `bun:"public_id,notnull,unique"`
+	PrincipalKind   string     `bun:"principal_kind,notnull"`
+	PrincipalID     string     `bun:"principal_id,notnull"`
+	Name            string     `bun:"name,notnull"`
+	Access          string     `bun:"access,notnull"`
+	LifecycleConfig bool       `bun:"lifecycle_config,notnull"`
+	SecretHash      string     `bun:"secret_hash,notnull"`
+	CreatedAt       time.Time  `bun:"created_at,notnull"`
+	ExpiresAt       *time.Time `bun:"expires_at"`
+	LastUsedAt      *time.Time `bun:"last_used_at"`
+	RevokedAt       *time.Time `bun:"revoked_at"`
 }
 
 type sessionModel struct {

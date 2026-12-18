@@ -35,7 +35,7 @@ web interface for access, images, and recovery.
   - [Push an image](#push-an-image)
   - [Push an OpenTofu module or other OCI artifact](#push-an-opentofu-module-or-other-oci-artifact)
   - [Pull through Docker Hub or GHCR](#pull-through-docker-hub-or-ghcr)
-  - [Read registry metadata from an agent (MCP)](#read-registry-metadata-from-an-agent-mcp)
+  - [Registry metadata and retention configuration (MCP)](#registry-metadata-and-retention-configuration-mcp)
   - [Deployment profiles](#deployment-profiles)
   - [Bind-mounted volumes](#bind-mounted-volumes)
 - [Operations](#operations)
@@ -58,8 +58,7 @@ web interface for access, images, and recovery.
 - Persistent, read-only pull-through projects for Docker Hub and GHCR.
 - Reader, Writer, and Admin roles.
 - Service accounts with reveal-once, revocable access keys.
-- Read-only MCP endpoint that lets AI agents browse registry metadata with an
-  existing access key, or with a metadata-only key that cannot pull or push.
+- MCP endpoint for registry metadata and opt-in repository retention configuration.
 - Web management for users, projects, repositories, and policies.
 - Live-versus-historical repository inventory, safe image-index deletion
   previews, and manual retention runs.
@@ -164,12 +163,12 @@ Keep credentials out of the API, project settings, logs, and backup metadata.
 copies run at once; further imports wait for a free slot within the 15-minute
 import timeout. A project cannot be deleted while one of its imports is running.
 
-### Read registry metadata from an agent (MCP)
+### Registry metadata and retention configuration (MCP)
 
-Grom serves a read-only [Model Context Protocol](https://modelcontextprotocol.io)
-endpoint at `/mcp`. It authenticates with the same access key as the registry,
-sent as a bearer token: a service-account key or a Viewer's profile token. The
-agent sees only projects where that credential has an explicit membership.
+Grom serves a [Model Context Protocol](https://modelcontextprotocol.io)
+endpoint at `/mcp`. Send a service-account key or a Viewer's profile token
+in the `Authorization: Bearer` header. The agent sees only projects where
+that credential has an explicit membership.
 
 ```bash
 claude mcp add --transport http grom https://grom.example.com/mcp \
@@ -185,15 +184,59 @@ claude mcp add --transport http grom https://grom.example.com/mcp \
 | `list_referrers` | SBOMs, signatures, and other OCI referrers of a digest |
 | `list_policy_presets` | Built-in repository policy recommendations |
 | `list_lifecycle_runs`, `get_lifecycle_run`, `list_artifact_deletions` | Retention and deletion history (project Admin only) |
+| `get_retention_config` | Editable retention rules, rules with tag exclusions, and current policy version (project Admin only) |
+| `simulate_retention` | Per-digest decisions and counts for saved or proposed retention rules (project Admin only) |
+| `replace_retention_config` | Explicitly save editable retention rules (project Admin with the lifecycle configuration grant) |
 
-No tool changes anything, and there are no user, service-account, membership,
-policy, backup, audit, or settings tools. The endpoint is stateless, so it works
-behind the same reverse proxy as the rest of Grom.
+The endpoint is stateless, so it works behind the same reverse proxy as the
+rest of Grom. For read-only agents, choose **Metadata only** (`"access":
+"metadata"`) when creating a service-account key. Metadata keys cannot pull
+or push OCI content.
 
-When the agent only needs to read, create the service-account key with
-**Metadata only** access (`"access": "metadata"` in the API). It sees the same
-projects through `/mcp`, but `/auth/token` refuses it, so it can never pull or
-push. Access is fixed when the key is created.
+To delegate configuration, grant a service account **Admin** membership in
+each target project. In **Service accounts → Access keys → New key**, choose
+**Lifecycle configuration**. The administration API equivalent is
+`POST /api/v1/service-accounts/{id}/tokens` with
+`{"name":"Retention agent","access":"metadata","lifecycleConfig":true}`.
+Store the reveal-once secret in your MCP client's credential store. The
+grant is fixed when the key is issued. Revoke the key to remove this grant,
+or remove the account's Admin membership to end its access to that project.
+
+1. Call `get_retention_config` with `{"project":"payments","repository":"api"}`.
+   Use the project slug and the repository's relative name. The response
+   includes `policyVersion` and `canSave`. Use `rules` as the editable list.
+2. To validate and simulate a proposal, send it to `simulate_retention` with
+   the current version. For example, assuming the version returned was `3`:
+
+   ~~~json
+   {
+     "project": "payments",
+     "repository": "api",
+     "expectedVersion": 3,
+     "rules": [{"enabled": true, "tagPatterns": ["dev-*"], "expireAfterDays": 30, "keepLast": 5}]
+   }
+   ~~~
+
+   Omit `rules` to simulate the saved configuration. The tool uses Grom's
+   recorded inventory and returns counts, reasons, and any child digests
+   included with each candidate. Use `nextAfterDigest` as `afterDigest` for
+   the next page, keeping the version and proposal the same. Each page uses
+   the inventory recorded at evaluation time. Simulation creates no executable
+   preview; use the web UI for a fresh, reconciled preview and manual execution.
+3. Call `replace_retention_config` with the same project, repository, version,
+   and complete editable rule list when ready to save. Use `"rules":[]` to
+   clear editable rules. The save preserves `fixedRules` (retention rules with
+   a tag exclusion) and all other policies. If the version changed, reload
+   and review the new state before retrying.
+
+Age and keep limits apply to matching tagged digests. Multiple tags count
+once toward `keepLast`, and a digest stays if either limit retains it. With
+overlapping rules, any retain decision wins over eligibility and protections
+block deletion. Untagged grace applies across the repository and starts when
+the digest loses its final tag or is observed untagged as new or reappearing
+content. Saving rules never
+schedules or executes deletion. Artifact deletion and garbage collection
+remain separate web operations.
 
 ### Deployment profiles
 

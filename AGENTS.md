@@ -282,7 +282,7 @@ or total capacity belongs to host/provider monitoring.
 - Repository policy sets are replaceable by project administrators under the repository's optimistic `policyVersion`; never silently overwrite a stale policy set.
 - External registry clients never receive `delete`. Manual artifact deletion resolves and deletes a manifest by digest through the authenticated control plane; blob garbage collection remains a separate operator action.
 - Retention policy configuration supports an inventory-backed dry-run and an explicit, audited manual execution. Selecting retention never deletes content by itself; scheduled autopurge is not implemented.
-- Lifecycle execution must reconcile with Distribution, revalidate every candidate immediately before deletion, and skip changed content.
+- Lifecycle execution must reconcile with Distribution, revalidate every candidate immediately before deletion, and skip changed content. Saved previews bind to the current evaluator and policy versions and record the exact child digest set. A live index child cannot be selected independently, and an active untagged grace period prevents its inclusion in index deletion.
 - OCI subject/referrer relationships are inventoried and block lifecycle deletion in the current implementation. Do not add cascade deletion without an explicit policy and roadmap decision.
 - Deleting an image index may additionally delete only its untagged child manifests proven unreferenced by another live index, tag, or OCI referrer. Keep this distinct from forbidden OCI subject/referrer cascade deletion, expose the exact child set in the preview, and revalidate every digest before deletion.
 - Manual artifact deletion also blocks subjects with referrers and referrer artifacts. It must persist the operation, update inventory, and audit the outcome; do not bypass the application service from an HTTP handler.
@@ -323,19 +323,25 @@ or total capacity belongs to host/provider monitoring.
   dropping the space-delimited form silently strips `push` and loses every scope
   after the first.
 - Registry clients use API tokens, never web passwords.
-- `/mcp` is a read-only metadata endpoint for agents. It authenticates only an
+- `/mcp` exposes metadata and repository retention configuration to agents. It authenticates only an
   existing access key (service-account key or Viewer profile token) as
   `Authorization: Bearer`, never a web session, shares the `/auth/token`
   failure limiter, audits failures as `identity.registry_auth_failed` with
-  `channel: mcp`, and is drained by backup quiescence because authentication
-  records last use. Never register a mutating tool, and never add admin, user,
-  service-account, membership, policy, backup, audit, or settings tools.
-  Visibility is explicit membership only (`systemAdmin=false`); lifecycle and
-  deletion history require project Admin, matching the web API. Tools in
-  `backend/internal/mcp` read application services through its narrow
-  interfaces, never `httpapi` handlers (the web repository listing reconciles
-  Distribution and writes), and return their own transfer types rather than
-  domain structs so repository policies cannot leak. Hidden and missing
+  `channel: mcp`, and is drained by backup quiescence for credential last use
+  and policy changes. Only `replace_retention_config` writes business state.
+  It requires a service-account key issued with `access: metadata` and the
+  separate `lifecycleConfig: true` grant, plus current project Admin membership.
+  The grant leaves registry exchange disabled, uses an additive field rather
+  than expanding the closed access enum, and defaults off on legacy keys.
+  Commit the repository-wide version check, editable retention replacement,
+  and audit together. Preserve retention rules that also exclude tags from
+  lifecycle and all other policies. No destructive or administrative tools.
+  Visibility is explicit membership only (`systemAdmin=false`); retention
+  configuration, simulation, lifecycle and deletion history require project
+  Admin. Simulation uses recorded inventory and the shared evaluator, without
+  creating a stored preview or reconciling Distribution. Tools in
+  `backend/internal/mcp` call application services through narrow interfaces
+  and return transfer types scoped to each tool. Hidden and missing
   projects must produce identical errors, and service error text is logged,
   never returned. Inside that package the SDK is imported as `mcpsdk`. Keep
   the SDK version pinned and keep `Stateless`, `JSONResponse`, the 1 MiB body
@@ -344,7 +350,7 @@ or total capacity belongs to host/provider monitoring.
   Unknown `/mcp/*` and `/.well-known/*` paths return JSON 404, not the SPA,
   because MCP clients probe for OAuth metadata there.
   Tool names, arguments, and structured output fields are a public contract per
-  the README compatibility policy; `TestToolsAreExactlyTheReadOnlyMetadataSet`
+  the README compatibility policy; `TestToolsAreExactlyTheMetadataAndRetentionConfigurationSet`
   pins the tool list.
 - Access-key Argon2id verification is cached in process for 60 seconds and at
   most 1,024 keys, bound to the stored hash and keyed by token ID, holding only

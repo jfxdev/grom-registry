@@ -182,6 +182,7 @@ type LifecyclePreviewItem struct {
 	Tags         []string      `json:"tags"`
 	Decision     string        `json:"decision"`
 	Reasons      []string      `json:"reasons"`
+	ChildDigests []string      `json:"childDigests,omitempty"`
 	CreatedAt    time.Time     `json:"-"`
 }
 

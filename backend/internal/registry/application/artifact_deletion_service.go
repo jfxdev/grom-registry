@@ -181,7 +181,7 @@ func (s *ArtifactDeletionService) Execute(
 
 	fullRepository := projectSlug + "/" + repository
 	deletedDigests, deleteErr := deleteManifestTree(
-		ctx, s.distribution, fullRepository, deletion.Digest, preview.ChildDigests, currentInventory,
+		ctx, s.distribution, fullRepository, deletion.Digest, preview.AffectedTags, preview.ChildDigests, currentInventory,
 	)
 	if deleteErr != nil {
 		completedAt := s.now()

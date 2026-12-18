@@ -13,7 +13,7 @@ import (
 )
 
 type Store struct {
-	db *bun.DB
+	db bun.IDB
 }
 
 type eventModel struct {
@@ -28,7 +28,7 @@ type eventModel struct {
 	CreatedAt     time.Time `bun:"created_at,notnull"`
 }
 
-func New(db *bun.DB) *Store {
+func New(db bun.IDB) *Store {
 	return &Store{db: db}
 }
 

@@ -147,7 +147,7 @@ func TestDeleteManifestTreeRefreshesLiveTagsBeforeEachChild(t *testing.T) {
 
 	deleted, err := deleteManifestTree(
 		context.Background(), distribution, "project/api", "sha256:target",
-		[]string{"sha256:child"}, inventory,
+		[]string{"target"}, []string{"sha256:child"}, inventory,
 	)
 
 	if err == nil || !strings.Contains(err.Error(), "child manifest sha256:child gained tag moved") {

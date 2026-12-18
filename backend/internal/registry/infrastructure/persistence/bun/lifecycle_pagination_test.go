@@ -2,9 +2,11 @@ package bunstore
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,7 +14,89 @@ import (
 	"github.com/jfxdev/grom/backend/internal/foundation"
 	"github.com/jfxdev/grom/backend/internal/platform/database"
 	registrydomain "github.com/jfxdev/grom/backend/internal/registry/domain"
+	"github.com/uptrace/bun"
 )
+
+func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T) {
+	forStorageDatabases(t, func(t *testing.T, db *bun.DB) {
+		ctx := context.Background()
+		now := time.Now().UTC()
+		store := New(db)
+		projectID, repositoryID := seedProjectWithRepository(t, ctx, db, store, now)
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM projects WHERE id = ?", projectID.String()) })
+		protected := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyTagProtection, Version: 1, CreatedAt: now, UpdatedAt: now}
+		oldRule := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyRetention, Version: 1, CreatedAt: now, UpdatedAt: now}
+		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, 0, []registrydomain.Policy{protected, oldRule}, now); err != nil {
+			t.Fatal(err)
+		}
+		newRule := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyRetention, Version: 2, CreatedAt: now, UpdatedAt: now}
+		version, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{oldRule.ID}, []registrydomain.Policy{newRule}, now)
+		if err != nil || version != 2 {
+			t.Fatalf("replacement version %d, error %v", version, err)
+		}
+		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{newRule.ID}, nil, now); !errors.Is(err, registrydomain.ErrPolicyVersionChanged) {
+			t.Fatalf("stale replacement error = %v", err)
+		}
+		saved, err := store.FindRepositoryByID(ctx, repositoryID)
+		if err != nil || len(saved.Policies) != 2 ||
+			!slices.ContainsFunc(saved.Policies, func(policy registrydomain.Policy) bool { return policy.ID == protected.ID }) ||
+			!slices.ContainsFunc(saved.Policies, func(policy registrydomain.Policy) bool { return policy.ID == newRule.ID }) {
+			t.Fatalf("unexpected stored policies: %#v, %v", saved, err)
+		}
+		child := "sha256:child"
+		preview := &registrydomain.LifecyclePreview{
+			ID: foundation.NewID(), RepositoryID: repositoryID,
+			PolicyVersion: version, EvaluatorVersion: constants.LifecycleEvaluatorVersion, Status: constants.LifecyclePreviewReady,
+			CreatedBy: foundation.NewID(), CreatedAt: now, ExpiresAt: now.Add(time.Hour), InventoryAt: now,
+			PolicySnapshot: "[]",
+			Items: []registrydomain.LifecyclePreviewItem{{
+				ID: foundation.NewID(), ManifestID: foundation.NewID(), Digest: "sha256:index",
+				Decision: constants.LifecycleDecisionEligible, ChildDigests: []string{child}, CreatedAt: now,
+			}},
+		}
+		if err := store.CreateLifecyclePreview(ctx, preview); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := store.FindLifecyclePreview(ctx, preview.ID)
+		if err != nil || len(loaded.Items) != 1 || !slices.Equal(loaded.Items[0].ChildDigests, []string{child}) {
+			t.Fatalf("stored child plan = %#v, error %v", loaded, err)
+		}
+	})
+}
+
+func TestUntaggedGraceRestartsWhenRemovedDigestReappears(t *testing.T) {
+	forStorageDatabases(t, func(t *testing.T, db *bun.DB) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Second)
+		store := New(db)
+		projectID, repositoryID := seedProjectWithRepository(t, ctx, db, store, now)
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM projects WHERE id = ?", projectID.String()) })
+		created := now.Add(-30 * 24 * time.Hour)
+		for _, state := range []string{constants.InventoryStateDeleted, constants.InventoryStateMissing} {
+			observation := registrydomain.ManifestObservation{Digest: "sha256:" + state}
+			if err := store.UpsertManifestObservation(ctx, repositoryID, observation, created); err != nil {
+				t.Fatal(err)
+			}
+			if state == constants.InventoryStateDeleted {
+				if err := store.MarkManifestDeleted(ctx, repositoryID, observation.Digest, now.Add(-time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := store.CompleteInventoryReconciliation(ctx, repositoryID, nil, nil, now.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertManifestObservation(ctx, repositoryID, observation, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertManifestObservation(ctx, repositoryID, observation, now.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			item, err := store.FindManifestInventory(ctx, repositoryID, observation.Digest)
+			if err != nil || item.State != constants.InventoryStateUntagged || item.UntaggedAt == nil || !item.UntaggedAt.Equal(now) {
+				t.Fatalf("reappearing %s digest has wrong grace timestamp: %#v, %v", state, item, err)
+			}
+		}
+	})
+}
 
 func TestManifestPlatformBulkInsertAndOrderingAcrossDatabases(t *testing.T) {
 	ctx := context.Background()

@@ -31,7 +31,7 @@ const keys = useQuery({
 const keyDialogOpen = ref(false)
 const keyDialogTrigger = ref<globalThis.HTMLElement | null>(null)
 const name = ref('')
-const access = ref<APITokenAccess>('registry')
+const access = ref<APITokenAccess | 'lifecycle-config'>('registry')
 const expiresAt = ref<DateValue>()
 const error = ref('')
 const revealedSecret = ref('')
@@ -49,7 +49,8 @@ onUnmounted(() => window.clearInterval(currentTimeTimer))
 const create = useMutation({
   mutationFn: () => createServiceAccountToken(props.account.id, {
     name: name.value,
-    access: access.value,
+    access: access.value === 'registry' ? 'registry' : 'metadata',
+    ...(access.value === 'lifecycle-config' ? { lifecycleConfig: true } : {}),
     expiresAt: expiresAt.value ? new Date(expiresAt.value.year, expiresAt.value.month - 1, expiresAt.value.day, 23, 59, 59, 999).toISOString() : null,
   }),
   onSuccess: async (created) => {
@@ -110,7 +111,7 @@ function closeSecret() {
     <div class="keys-header">
       <div>
         <h3 class="text-sm font-semibold">Access keys</h3>
-        <p class="mt-1 text-xs text-muted-foreground">Use <strong>{{ account.username }}</strong> as the registry username and a key as the password. It works with Docker, ORAS, Helm and any other OCI client. Metadata-only keys work only as an MCP bearer token.</p>
+        <p class="mt-1 text-xs text-muted-foreground">Use <strong>{{ account.username }}</strong> and a Registry key to sign in with Docker, ORAS, Helm or other OCI clients. Metadata-only and Lifecycle configuration keys are MCP bearer credentials.</p>
       </div>
       <Button size="sm" :disabled="!canCreateKey" @click="openKeyDialog($event)"><Plus :size="15" /> New key</Button>
     </div>
@@ -147,7 +148,8 @@ function closeSecret() {
           <p class="mt-1 font-mono text-xs text-muted-foreground">grm_{{ token.publicId }}_••••••••</p>
         </div>
         <div class="key-meta">
-          <Badge v-if="token.access === 'metadata'">Metadata only</Badge>
+          <Badge v-if="token.lifecycleConfig">Lifecycle configuration</Badge>
+          <Badge v-else-if="token.access === 'metadata'">Metadata only</Badge>
           <Badge :tone="token.revokedAt || (token.expiresAt && new Date(token.expiresAt).getTime() <= currentTime) ? undefined : 'success'">
             {{ token.revokedAt ? 'Revoked' : token.expiresAt && new Date(token.expiresAt).getTime() <= currentTime ? 'Expired' : 'Active' }}
           </Badge>
@@ -207,6 +209,13 @@ function closeSecret() {
             <span>
               <span class="text-sm font-medium">Metadata only</span>
               <span class="block text-xs text-muted-foreground">Read projects, tags and digests over MCP. The registry refuses this key, so it can never pull or push.</span>
+            </span>
+          </label>
+          <label class="key-access-option">
+            <input v-model="access" type="radio" name="key-access" value="lifecycle-config" />
+            <span>
+              <span class="text-sm font-medium">Lifecycle configuration</span>
+              <span class="block text-xs text-muted-foreground">Read metadata and configure retention over MCP in projects where the account is an Admin.</span>
             </span>
           </label>
           <span class="text-xs text-muted-foreground">Access cannot be changed after the key is created.</span>

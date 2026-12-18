@@ -2,10 +2,17 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jfxdev/grom/backend/internal/foundation"
 )
+
+var ErrPolicyVersionChanged = errors.New("repository policies changed; reload before saving")
+
+type RetentionPolicyWriter interface {
+	ReplaceRetentionPolicies(ctx context.Context, repositoryID foundation.ID, expectedVersion int, removed []foundation.ID, policies []Policy, updatedAt time.Time) (int, error)
+}
 
 type Store interface {
 	CreateRepository(ctx context.Context, repository *Repository) error
