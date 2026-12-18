@@ -16,6 +16,7 @@ import type {
   RepositoryPage,
   RepositoryPolicySet,
   ReplaceRepositoryPoliciesRequest,
+  RetentionAutomation,
   TagPage,
 } from '@/shared/api/models'
 
@@ -30,6 +31,8 @@ export const projectKeys = {
     ['projects', slug, 'repositories', repositoryId, 'policies'] as const,
   artifactDeletions: (slug: string, repository: string) =>
     ['projects', slug, 'repositories', repository, 'artifact-deletions'] as const,
+  retentionAutomation: (slug: string, repositoryId: string) =>
+    ['projects', slug, 'repositories', repositoryId, 'retention-automation'] as const,
 }
 
 export const listProjects = (cursor = '') => apiRequest<ProjectPage>(`/api/v1/projects${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`)
@@ -115,4 +118,8 @@ export const deleteArtifact = (slug: string, input: ArtifactDeletionRequest) =>
 export const listArtifactDeletions = (slug: string, repository: string, cursor = '') =>
   apiRequest<ArtifactDeletionPage>(
     `/api/v1/projects/${encodeURIComponent(slug)}/artifact-deletions?repository=${encodeURIComponent(repository)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+  )
+export const getRetentionAutomation = (slug: string, repositoryId: string) =>
+  apiRequest<RetentionAutomation>(
+    `/api/v1/projects/${encodeURIComponent(slug)}/repositories/${encodeURIComponent(repositoryId)}/retention-automation`,
   )

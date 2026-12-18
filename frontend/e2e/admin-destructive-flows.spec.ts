@@ -105,6 +105,9 @@ test('an administrator executes a reviewed retention lifecycle through the publi
       policies.getByRole('button', { name: 'Save policies' }).click(),
     ])
     expect(policyResponse.status()).toBe(200)
+    // Scheduled retention stays opt-in: saving policies alone leaves it off.
+    await expect(policiesPanel.getByText('Scheduled retention', { exact: true })).toBeVisible()
+    await expect(policiesPanel.getByText('Off', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Review lifecycle' }).click()
     const preview = page.getByRole('dialog', { name: 'app' })
     await expect(preview).toContainText('1 eligible')

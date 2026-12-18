@@ -7,13 +7,23 @@ import SettingsPage from './SettingsPage.vue'
 
 const mocks = vi.hoisted(() => ({
   getInstallationDiagnostics: vi.fn(),
+  getGarbageCollectionOverview: vi.fn(),
   runGarbageCollection: vi.fn(),
 }))
 
 vi.mock('../api/settings', () => ({
   getInstallationDiagnostics: mocks.getInstallationDiagnostics,
+  getGarbageCollectionOverview: mocks.getGarbageCollectionOverview,
   runGarbageCollection: mocks.runGarbageCollection,
 }))
+
+function overview(overrides = {}) {
+  return {
+    schedule: { enabled: false, window: { start: '03:00', durationMinutes: 120, timezone: 'UTC' }, nextRunAt: null, lastAttempt: null },
+    runs: [],
+    ...overrides,
+  }
+}
 
 function diagnostics(overrides = {}) {
   return {
@@ -40,8 +50,10 @@ describe('SettingsPage', () => {
   beforeEach(() => {
     mocks.getInstallationDiagnostics.mockReset()
     mocks.runGarbageCollection.mockReset()
+    mocks.getGarbageCollectionOverview.mockReset()
     mocks.getInstallationDiagnostics.mockResolvedValue(diagnostics())
-    mocks.runGarbageCollection.mockResolvedValue({ reclaimedBytes: 1024 })
+    mocks.getGarbageCollectionOverview.mockResolvedValue(overview())
+    mocks.runGarbageCollection.mockResolvedValue({ reclaimedBytes: 1024, durationMs: 4000 })
   })
 
   it('renders live diagnostics and refreshes them manually', async () => {
@@ -95,5 +107,39 @@ describe('SettingsPage', () => {
     expect(mocks.runGarbageCollection).toHaveBeenCalledOnce()
     expect(wrapper.text()).toContain('Reclaimed')
     expect(mocks.getInstallationDiagnostics).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports sizes with size units and shows the collection schedule and history', async () => {
+    mocks.getInstallationDiagnostics.mockResolvedValue(diagnostics({ storage: { status: 'available', usedBytes: 2_500_000_000 } }))
+    mocks.getGarbageCollectionOverview.mockResolvedValue(overview({
+      schedule: {
+        enabled: true,
+        window: { start: '04:00', durationMinutes: 90, timezone: 'America/Sao_Paulo' },
+        nextRunAt: '2026-12-19T07:00:00Z',
+        lastAttempt: { status: 'completed', message: 'Reclaimed 980.3 MB in 12s.', windowAt: '2026-12-18T07:00:00Z', runId: 'run-1', startedAt: '2026-12-18T07:01:00Z', completedAt: '2026-12-18T07:01:12Z', updatedAt: '2026-12-18T07:01:12Z' },
+      },
+      runs: [
+        { id: 'run-1', trigger: 'scheduled', status: 'completed', message: 'Collection completed.', startedAt: '2026-12-18T07:01:00Z', completedAt: '2026-12-18T07:01:12Z', durationMs: 12000, bytesBefore: 3_000_000_000, bytesAfter: 2_019_700_000, reclaimedBytes: 980_300_000 },
+      ],
+    }))
+    mocks.runGarbageCollection.mockResolvedValue({ reclaimedBytes: 980_300_000, durationMs: 4000 })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(wrapper.text()).toMatch(/2[.,]5 GB/)
+    expect(wrapper.text()).toContain('Scheduled collection')
+    expect(wrapper.text()).toContain('Daily at 04:00 (America/Sao_Paulo) for 1h 30m')
+    expect(wrapper.text()).toContain('Next run')
+    expect(wrapper.text()).toContain('Reclaimed 980.3 MB in 12s.')
+    expect(wrapper.text()).toContain('Recent collections')
+    expect(wrapper.text()).toMatch(/Reclaimed 980[.,]3 MB/)
+    expect(wrapper.text()).toContain('12s')
+
+    const garbageCollection = wrapper.findAll('button').find((button) => button.text().includes('Run garbage collection'))
+    await garbageCollection!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toMatch(/Reclaimed 980[.,]3 MB in 4s\./)
+    expect(wrapper.text()).not.toContain('mi bytes')
+    expect(mocks.getGarbageCollectionOverview).toHaveBeenCalledTimes(2)
   })
 })
