@@ -185,7 +185,7 @@ func (s *Store) createGarbageCollection(ctx context.Context, run *GarbageCollect
 func (s *Store) completeGarbageCollection(ctx context.Context, run *GarbageCollectionRun) error {
 	_, err := s.db.NewUpdate().Model((*garbageCollectionRunModel)(nil)).
 		Set("status = ?", run.Status).Set("message = ?", run.Message).
-		Set("completed_at = ?", run.CompletedAt).Set("bytes_before = ?", run.BytesBefore).
+		Set("started_at = ?", run.StartedAt).Set("completed_at = ?", run.CompletedAt).Set("bytes_before = ?", run.BytesBefore).
 		Set("bytes_after = ?", run.BytesAfter).Set("reclaimed_bytes = ?", run.ReclaimedBytes).
 		Where("id = ?", run.ID).Exec(ctx)
 	return err
