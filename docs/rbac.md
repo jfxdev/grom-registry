@@ -137,7 +137,10 @@ token endpoint refuses it with the same `401` as an invalid credential, even
 when the account is a Writer or Admin, and records the attempt as a failed
 registry authentication with reason `metadata_only_key`. Use a metadata key
 for an agent or gateway that must read tags and digests but must never pull
-or push. Keys that existed before access levels were introduced keep
+or push. An administrator can add the optional `lifecycleConfig` grant when
+issuing a `metadata` key. Grom commits the key and its issuance audit event
+together before returning the secret. The grant is revoked with the key.
+Keys that existed before access levels were introduced keep
 `registry`. Viewer profile tokens are always `registry` (pull-only). Revocation and expiry are checked at the next
 token exchange or MCP request, and successful authentication updates last use.
 To keep stateless MCP clients cheap, Grom remembers a successful Argon2id key
@@ -187,9 +190,9 @@ project administrators can unarchive it to restore push grants. Pull-through
 repositories never receive push: archiving one keeps serving cached content but
 stops imports from the upstream, and unarchiving only resumes those imports.
 
-## MCP read access
+## MCP access
 
-`/mcp` exposes registry metadata to agents through read-only Model Context
+`/mcp` exposes registry metadata and retention configuration through Model Context
 Protocol tools. It accepts only an access key sent as
 `Authorization: Bearer grm_<public-id>_<secret>`: a service-account key or a
 Viewer profile token. Each request re-validates the key, its expiry and
@@ -204,14 +207,19 @@ installation Viewer.
   repositories, tags, inventoried artifacts, referrers, and accounted storage
   usage. Lifecycle runs and manual artifact deletions require project Admin,
   exactly as in the web API.
-- Repository policies, memberships, users, service accounts, keys, backups,
-  audit events, settings, and diagnostics are not exposed. Built-in policy
-  presets are static recommendations and visible to any authenticated key.
-- No tool mutates state. MCP access never grants a registry action; a Viewer
-  token remains pull-only at `/auth/token`.
-- Both access levels authenticate `/mcp`. A `metadata` service-account key is
-  the credential to give a client that should only read: what it sees is the
-  same, but it cannot be exchanged for a registry token.
+- Project Admins can read and simulate retention rules. Built-in policy
+  presets are visible to any authenticated key.
+- Only a service-account key with the lifecycle configuration grant and
+  current Admin membership in the target project can save editable retention
+  rules. Old keys, metadata-only keys, and Viewer profile tokens lack the
+  grant, including for accounts with project Admin membership. Retention rules
+  with a tag exclusion are visible to Admins and edited through the web API.
+- The save and its audit event commit together. The event identifies the
+  actor, credential ID, repository, and policy versions. Policy saves for the
+  target repository are rejected while its lifecycle runs. Installation
+  administration and destructive operations use the web control plane.
+- The lifecycle configuration grant leaves the key's OCI access at metadata
+  only. Viewer profile tokens still grant pull only at `/auth/token`.
 
 Missing or invalid MCP credentials are audited as `identity.registry_auth_failed`
 with `channel: mcp`, never including the presented key. MCP and `/auth/token`
@@ -243,7 +251,7 @@ errors are never returned.
 | Roles, memberships, and access decisions | backend/internal/projects/ |
 | JWT grants and registry gateway | backend/internal/registry/application/token_service.go and backend/internal/registry/infrastructure/distribution/ |
 | HTTP routes and application layer | backend/internal/httpapi/ |
-| MCP bearer authentication and read-only tools | backend/internal/httpapi/mcp.go and backend/internal/mcp/ |
+| MCP bearer authentication, metadata and retention configuration | backend/internal/httpapi/mcp.go and backend/internal/mcp/ |
 | Public contract | backend/api/openapi.yaml |
 | Generated frontend types | frontend/src/shared/api/generated/ |
 

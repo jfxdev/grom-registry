@@ -329,7 +329,7 @@ func toolText(result *mcpsdk.CallToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
-func TestToolsAreExactlyTheReadOnlyMetadataSet(t *testing.T) {
+func TestToolsAreExactlyTheMetadataAndRetentionConfigurationSet(t *testing.T) {
 	session := connect(t, newTestDeps(), &reader)
 	tools, err := session.ListTools(context.Background(), nil)
 	if err != nil {
@@ -338,15 +338,17 @@ func TestToolsAreExactlyTheReadOnlyMetadataSet(t *testing.T) {
 	names := make([]string, 0, len(tools.Tools))
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint {
-			t.Errorf("%s must be annotated read-only", tool.Name)
+		readOnly := tool.Name != "replace_retention_config"
+		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != readOnly ||
+			(!readOnly && (tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint)) {
+			t.Errorf("%s has incorrect safety annotations: %#v", tool.Name, tool.Annotations)
 		}
 	}
 	slices.Sort(names)
 	want := []string{
-		"get_artifact", "get_lifecycle_run", "get_project", "get_repository", "list_artifact_deletions",
+		"get_artifact", "get_lifecycle_run", "get_project", "get_repository", "get_retention_config", "list_artifact_deletions",
 		"list_artifacts", "list_lifecycle_runs", "list_policy_presets", "list_projects", "list_referrers",
-		"list_repositories", "list_tags",
+		"list_repositories", "list_tags", "replace_retention_config", "simulate_retention",
 	}
 	if !slices.Equal(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)

@@ -29,10 +29,12 @@ import (
 	projectapp "github.com/jfxdev/grom/backend/internal/projects/application"
 	projectstore "github.com/jfxdev/grom/backend/internal/projects/infrastructure/persistence/bun"
 	registryapp "github.com/jfxdev/grom/backend/internal/registry/application"
+	registrydomain "github.com/jfxdev/grom/backend/internal/registry/domain"
 	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/distribution"
 	registrystore "github.com/jfxdev/grom/backend/internal/registry/infrastructure/persistence/bun"
 	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/signing"
 	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/upstream"
+	"github.com/uptrace/bun"
 )
 
 var version = "dev"
@@ -76,6 +78,11 @@ func run(logger *slog.Logger) error {
 	identityRepository := identitystore.New(db)
 	projectRepository := projectstore.New(db)
 	identityService := identityapp.New(identityRepository, cfg.SessionTTL)
+	identityService.SetLifecycleKeyTransaction(func(ctx context.Context, write func(context.Context, identityapp.LifecycleKeyWriter, identityapp.LifecycleKeyAuditRecorder) error) error {
+		return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return write(ctx, identitystore.New(tx), auditapp.New(auditstore.New(tx)))
+		})
+	})
 	var passwordResetMailer identityapp.PasswordResetMailer
 	if cfg.SMTP.Enabled {
 		passwordResetMailer, err = identitysmtp.New(identitysmtp.Config{
@@ -92,6 +99,11 @@ func run(logger *slog.Logger) error {
 	repositoryService := registryapp.NewRepositoryService(registryRepository)
 	auditService := auditapp.New(auditstore.New(db))
 	repositoryService.SetAuditRecorder(auditService)
+	repositoryService.SetRetentionPolicyTransaction(func(ctx context.Context, write func(context.Context, registrydomain.RetentionPolicyWriter, registryapp.AuditRecorder) error) error {
+		return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return write(ctx, registrystore.New(tx), auditapp.New(auditstore.New(tx)))
+		})
+	})
 	inventoryService := registryapp.NewInventoryService(registryRepository)
 	maintenanceController := maintenance.New()
 	var backupManager *backup.Manager
@@ -179,7 +191,7 @@ func run(logger *slog.Logger) error {
 		return project.ID, nil
 	})
 	lifecycleService := registryapp.NewLifecycleService(
-		registryRepository, inventoryService, distributionClient, auditService,
+		registryRepository, inventoryService, distributionClient, auditService, repositoryService,
 	)
 	artifactDeletionService := registryapp.NewArtifactDeletionService(
 		registryRepository, repositoryService, inventoryService, distributionClient, auditService,

@@ -608,6 +608,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          description: A lifecycle configuration key could not be issued and audited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/service-accounts/{id}/tokens/{tokenId}:
     delete:
       tags: [Identity]
@@ -2169,8 +2175,8 @@ components:
       enum: [registry, metadata]
       description: |
         What the access key authenticates. `registry` exchanges for registry
-        JWTs within the owner's project roles and also reads `/mcp`.
-        `metadata` reads `/mcp` only and is refused at `/auth/token`.
+        JWTs within the owner's project roles and also authenticates `/mcp`.
+        `metadata` authenticates `/mcp` only and is refused at `/auth/token`.
     APIToken:
       type: object
       required: [id, publicId, serviceAccountId, name, access, createdAt]
@@ -2187,6 +2193,9 @@ components:
           type: string
         access:
           $ref: "#/components/schemas/APITokenAccess"
+        lifecycleConfig:
+          type: boolean
+          description: Dedicated MCP retention configuration grant. Absent means false.
         createdAt:
           type: string
           format: date-time
@@ -2214,6 +2223,9 @@ components:
             - $ref: "#/components/schemas/APITokenAccess"
           default: registry
           description: Fixed when the key is created.
+        lifecycleConfig:
+          type: boolean
+          description: Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
         expiresAt:
           type: string
           format: date-time
@@ -2409,7 +2421,7 @@ components:
           maximum: 10000
         keepLastEnabled:
           type: boolean
-          description: Whether retaining the newest artifacts is active. When omitted, existing policies infer it from keepLast.
+          description: Whether retaining the newest distinct manifest digests is active. When omitted, existing policies infer it from keepLast.
         untaggedGraceDays:
           type: integer
           minimum: 1
@@ -2797,6 +2809,11 @@ components:
         decision:
           $ref: "#/components/schemas/LifecycleDecision"
         reasons:
+          type: array
+          items:
+            type: string
+        childDigests:
+          description: Untagged child digests included with this candidate in the preview.
           type: array
           items:
             type: string

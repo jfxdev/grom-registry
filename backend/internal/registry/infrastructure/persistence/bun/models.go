@@ -118,6 +118,7 @@ type lifecyclePreviewItemModel struct {
 	Decision         string    `bun:"decision,notnull"`
 	ReasonsJSON      string    `bun:"reasons_json,notnull"`
 	ExpectedTagsJSON string    `bun:"expected_tags_json,notnull"`
+	ChildDigestsJSON string    `bun:"child_digests_json,notnull"`
 	CreatedAt        time.Time `bun:"created_at,notnull"`
 }
 

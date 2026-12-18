@@ -1079,8 +1079,8 @@ export interface components {
         PrincipalKind: "user" | "service_account";
         /**
          * @description What the access key authenticates. `registry` exchanges for registry
-         *     JWTs within the owner's project roles and also reads `/mcp`.
-         *     `metadata` reads `/mcp` only and is refused at `/auth/token`.
+         *     JWTs within the owner's project roles and also authenticates `/mcp`.
+         *     `metadata` authenticates `/mcp` only and is refused at `/auth/token`.
          * @enum {string}
          */
         APITokenAccess: "registry" | "metadata";
@@ -1092,6 +1092,8 @@ export interface components {
             serviceAccountId: string;
             name: string;
             access: components["schemas"]["APITokenAccess"];
+            /** @description Dedicated MCP retention configuration grant. Absent means false. */
+            lifecycleConfig?: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1108,6 +1110,8 @@ export interface components {
              * @default registry
              */
             access: components["schemas"]["APITokenAccess"];
+            /** @description Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key. */
+            lifecycleConfig?: boolean;
             /** Format: date-time */
             expiresAt?: string | null;
         };
@@ -1214,7 +1218,7 @@ export interface components {
             /** @description Whether expiration by age is active. When omitted, existing policies infer it from expireAfterDays. */
             expireAfterDaysEnabled?: boolean;
             keepLast?: number;
-            /** @description Whether retaining the newest artifacts is active. When omitted, existing policies infer it from keepLast. */
+            /** @description Whether retaining the newest distinct manifest digests is active. When omitted, existing policies infer it from keepLast. */
             keepLastEnabled?: boolean;
             untaggedGraceDays?: number;
             /** @description Whether untagged artifact cleanup is active. When omitted, existing policies infer it from untaggedGraceDays. */
@@ -1398,6 +1402,8 @@ export interface components {
             tags: string[];
             decision: components["schemas"]["LifecycleDecision"];
             reasons: string[];
+            /** @description Untagged child digests included with this candidate in the preview. */
+            childDigests?: string[];
         };
         LifecyclePreview: {
             id: string;
@@ -2254,6 +2260,15 @@ export interface operations {
             };
             /** @description Service account already has the maximum number of active access keys */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description A lifecycle configuration key could not be issued and audited */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

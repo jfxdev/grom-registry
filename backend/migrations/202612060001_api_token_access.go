@@ -15,7 +15,7 @@ func init() {
 // ensureAPITokenAccessColumn records what each access key may authenticate.
 // Every key created before this migration keeps full registry access.
 func ensureAPITokenAccessColumn(ctx context.Context, db *bun.DB) error {
-	exists, err := apiTokenColumnExists(ctx, db, "access")
+	exists, err := tableColumnExists(ctx, db, "api_tokens", "access")
 	if err != nil {
 		return err
 	}
@@ -28,26 +28,26 @@ func ensureAPITokenAccessColumn(ctx context.Context, db *bun.DB) error {
 	return nil
 }
 
-func apiTokenColumnExists(ctx context.Context, db *bun.DB, column string) (bool, error) {
+func tableColumnExists(ctx context.Context, db *bun.DB, table, column string) (bool, error) {
 	var count int
 	switch db.Dialect().Name() {
 	case dialect.PG:
 		if err := db.NewRaw(`
 			SELECT COUNT(*)
 			FROM pg_attribute
-			WHERE attrelid = to_regclass('api_tokens')
+			WHERE attrelid = to_regclass(?)
 			  AND attname = ?
 			  AND NOT attisdropped
-		`, column).Scan(ctx, &count); err != nil {
-			return false, fmt.Errorf("inspect api token %s column: %w", column, err)
+		`, table, column).Scan(ctx, &count); err != nil {
+			return false, fmt.Errorf("inspect %s.%s column: %w", table, column, err)
 		}
 	default:
 		if err := db.NewRaw(`
 			SELECT COUNT(*)
-			FROM pragma_table_info('api_tokens')
+			FROM pragma_table_info(?)
 			WHERE name = ?
-		`, column).Scan(ctx, &count); err != nil {
-			return false, fmt.Errorf("inspect api token %s column: %w", column, err)
+		`, table, column).Scan(ctx, &count); err != nil {
+			return false, fmt.Errorf("inspect %s.%s column: %w", table, column, err)
 		}
 	}
 	return count > 0, nil

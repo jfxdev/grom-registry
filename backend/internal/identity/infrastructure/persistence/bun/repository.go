@@ -14,12 +14,12 @@ import (
 )
 
 type Repository struct {
-	db *bun.DB
+	db bun.IDB
 }
 
 const disableUserAdvisoryLockKey int64 = 0x47524f4d5f41444d
 
-func New(db *bun.DB) *Repository {
+func New(db bun.IDB) *Repository {
 	return &Repository{db: db}
 }
 
@@ -387,7 +387,7 @@ func (r *Repository) CreateServiceAccountAPIToken(
 ) error {
 	model := &apiTokenModel{
 		ID: token.ID.String(), PublicID: token.PublicID, PrincipalKind: constants.PrincipalServiceAccount,
-		PrincipalID: token.ServiceAccountID.String(), Name: token.Name, Access: token.Access,
+		PrincipalID: token.ServiceAccountID.String(), Name: token.Name, Access: token.Access, LifecycleConfig: token.LifecycleConfig,
 		SecretHash: token.SecretHash, CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt,
 	}
 	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
@@ -560,7 +560,7 @@ func toAPIToken(model *apiTokenModel) *identity.APIToken {
 	return &identity.APIToken{
 		ID: foundation.ID(model.ID), PublicID: model.PublicID, ServiceAccountID: foundation.ID(model.PrincipalID),
 		Principal: foundation.PrincipalRef{Kind: model.PrincipalKind, ID: foundation.ID(model.PrincipalID)},
-		Name:      model.Name, Access: model.Access, SecretHash: model.SecretHash,
+		Name:      model.Name, Access: model.Access, LifecycleConfig: model.LifecycleConfig, SecretHash: model.SecretHash,
 		CreatedAt: model.CreatedAt, ExpiresAt: model.ExpiresAt, LastUsedAt: model.LastUsedAt, RevokedAt: model.RevokedAt,
 	}
 }

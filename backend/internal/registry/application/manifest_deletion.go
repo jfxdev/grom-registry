@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jfxdev/grom/backend/internal/constants"
@@ -9,6 +10,10 @@ import (
 )
 
 func deletionChildDigests(targetDigest string, inventory []registrydomain.ManifestInventory) []string {
+	return deletionChildDigestsExcept(targetDigest, inventory, nil)
+}
+
+func deletionChildDigestsExcept(targetDigest string, inventory []registrydomain.ManifestInventory, retained map[string][]string) []string {
 	byDigest := make(map[string]registrydomain.ManifestInventory, len(inventory))
 	for _, manifest := range inventory {
 		byDigest[manifest.Digest] = manifest
@@ -44,7 +49,7 @@ func deletionChildDigests(targetDigest string, inventory []registrydomain.Manife
 				changed = true
 				continue
 			}
-			if len(manifest.Tags) > 0 || manifest.SubjectDigest != "" || hasExternalManifestReference(digest, closure, inventory) {
+			if len(manifest.Tags) > 0 || len(retained[digest]) > 0 || manifest.SubjectDigest != "" || hasExternalManifestReference(digest, closure, inventory) {
 				delete(closure, digest)
 				changed = true
 			}
@@ -84,16 +89,27 @@ func hasExternalManifestReference(
 	return false
 }
 
+var errDeletionTagsChanged = errors.New("artifact tag aliases changed; review the deletion again")
+
 func deleteManifestTree(
 	ctx context.Context,
 	distribution DistributionMetadata,
 	repository, targetDigest string,
-	children []string,
+	expectedTags, children []string,
 	inventory []registrydomain.ManifestInventory,
 ) ([]string, error) {
 	liveTags, err := resolveLiveTagDigests(ctx, distribution, repository)
 	if err != nil {
 		return nil, err
+	}
+	var actualTags []string
+	for tag, digest := range liveTags {
+		if digest == targetDigest {
+			actualTags = append(actualTags, tag)
+		}
+	}
+	if !equalStrings(expectedTags, actualTags) {
+		return nil, errDeletionTagsChanged
 	}
 	if err := revalidateDeletionChildren(ctx, distribution, repository, targetDigest, children, inventory, liveTags); err != nil {
 		return nil, err

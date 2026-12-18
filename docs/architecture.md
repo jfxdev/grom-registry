@@ -27,7 +27,7 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| Grom | Serves the embedded Vue interface, management API, sessions, /auth/token, the streaming /v2/* gateway, the read-only /mcp metadata endpoint, live administrator installation diagnostics, and optional password-reset SMTP delivery. |
+| Grom | Serves the embedded Vue interface, management API, sessions, /auth/token, the streaming /v2/* gateway, /mcp metadata and retention configuration, live administrator installation diagnostics, and optional password-reset SMTP delivery. |
 | CNCF Distribution | Implements the OCI distribution protocol, including the OCI 1.1 referrers API, and persists OCI content. |
 | SQLite or PostgreSQL | Stores control-plane data and audit history; migrations run before readiness. |
 | Backup agent | Creates and provides recovery points with no network, public ports, or Docker socket. |
@@ -114,11 +114,11 @@ content and its logical repository persist without pull-through TTL or automatic
 expiry; existing backup and recovery include both. Optional upstream credentials
 are deployment environment variables only and are never persisted or exposed.
 
-## MCP metadata endpoint
+## MCP endpoint
 
 `/mcp` is a stateless Model Context Protocol endpoint (Streamable HTTP with JSON
 responses, built on the official Go SDK) for agents that need registry
-metadata without a browser. Every JSON-RPC POST carries an existing access key
+metadata and configure retention without a browser. Every JSON-RPC POST carries an access key
 as `Authorization: Bearer grm_…`: a service-account key or a Viewer's profile
 registry token. The HTTP layer authenticates it through Identity, shares the
 `/auth/token` failure limiter, and attaches the principal; it never reads the
@@ -128,17 +128,26 @@ kept.
 Service-account keys carry an access level. `registry` keys authenticate both
 `/auth/token` and `/mcp`; `metadata` keys authenticate `/mcp` only, and
 Identity refuses them for the registry token exchange regardless of project
-role.
+role. An administrator can issue a `metadata` key with the separate,
+immutable `lifecycleConfig` grant. The key and the issuance audit event
+commit together before Grom reveals the credential. The grant is absent on
+existing keys.
 
-The transport adapter in `backend/internal/mcp` registers only read-only
-tools: projects, repositories, tags, inventoried artifacts, a digest lookup,
-OCI referrers of a digest, built-in policy presets, lifecycle runs, and manual
-artifact deletions. It reads application services through narrow interfaces
-with no mutating method, repeats the HTTP layer's project authorization, and
-returns its own transfer types, so repository policies are never exposed.
-Repository listings read Grom's logical repositories without reconciling the
-Distribution catalog. There are no admin, user, service-account, membership,
-backup, audit, or settings tools.
+The transport adapter in `backend/internal/mcp` reads projects, repositories,
+tags, inventoried artifacts and referrers, policy presets, and lifecycle and
+deletion history. Project Admins may read and simulate repository retention
+rules. The only write replaces editable retention rules for a project Admin
+service account with the dedicated grant. The application service validates
+the combined policy set, uses the repository-wide optimistic version, and
+commits the replacement and audit event in one transaction. The write scope
+preserves tag exclusions and other policy rows. The policy set and version
+come from the same database snapshot. A per-repository gate in the single
+active Grom process prevents lifecycle execution from overlapping policy
+commits from either the web API or MCP. The MCP adapter uses narrow
+application interfaces and its own transfer types. Repository listings and
+simulations read stored state without reconciling Distribution. Destructive
+execution, artifact deletion, blob collection, and administration use the
+web control plane.
 
 ## Repositories, inventory, and safe operations
 
@@ -187,10 +196,18 @@ Repository policies are replaced under policyVersion. They cover tag protection,
 immutability, retention, tag naming, and deletion reasons. Global presets are
 form recommendations only; they have no runtime effect.
 
-Each retention policy has independent expiry-by-age, newest-artifacts, and
+Each retention policy has independent expiry-by-age, newest-digests, and
 untagged-grace criteria. Operators enable only the criteria needed for that
 policy and may preserve a disabled criterion's value for a later re-enable;
 older policies infer enabled criteria from their configured limits.
+With age and keep limits both active, a matching tagged digest must reach the
+age limit and fall outside the newest distinct matching digests. Matching any
+tag brings a digest into a rule, and a retain decision from any active rule
+overrides eligibility. A protected tag overrides eligibility for all its
+digest's aliases. Untagged grace is repository-wide, based on the last
+detachment or first untagged observation, and the longest applicable grace
+applies. When a deleted or missing digest reappears untagged, its grace starts
+again at that observation.
 
 - Manual deletion creates a preview, reconciles, resolves a digest, and
   revalidates tags, policies, and OCI relationships before deletion.
@@ -198,7 +215,11 @@ older policies infer enabled criteria from their configured limits.
   may remove only untagged children that have no tags, other indexes, or
   referrers.
 - Retention starts with a stored preview, expires after 15 minutes, and runs
-  manually with a reason and per-digest revalidation.
+  manually with a reason and per-digest revalidation. Digests referenced by
+  live indexes cannot be selected independently. A preview includes any
+  eligible index's planned child digests and honors their active grace periods.
+  Execution rejects stale evaluator or policy versions and revalidates the
+  preview's aliases and child set before deleting.
 - Blob garbage collection is a separate platform operation. Grom blocks
   mutations and registry traffic, stops Distribution, runs exclusive collection,
   and starts a fresh process.
@@ -284,7 +305,7 @@ complete recovery flow and the distinction between accounted and physical usage.
 | backend/cmd/grom-backup/ | Backup agent, recovery, and compatibility tools. |
 | backend/internal/{identity,projects,registry,audit}/ | Domain, application, and infrastructure contexts. |
 | backend/internal/httpapi/ | Central HTTP routing and adaptation. |
-| backend/internal/mcp/ | Read-only MCP tools over registry metadata, mounted by httpapi at /mcp. |
+| backend/internal/mcp/ | MCP metadata and retention configuration tools, mounted by httpapi at /mcp. |
 | backend/internal/platform/ | Configuration, database, diagnostics, lifecycle, backup, maintenance, and Distribution supervision. |
 | frontend/src/modules/ | Auth, users, service accounts, projects, registry, backups, and settings. |
 | frontend/src/shared/ | API client, generated types, reusable UI, constants, and utilities. |

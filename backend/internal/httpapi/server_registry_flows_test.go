@@ -54,7 +54,7 @@ func newRegistryFlowTestServer(t *testing.T) (*Server, *identitydomain.User) {
 		repositories:      repositories,
 		inventory:         inventory,
 		artifactDeletions: registryapp.NewArtifactDeletionService(store, repositories, inventory, nil, audit),
-		lifecycle:         registryapp.NewLifecycleService(store, inventory, nil, audit),
+		lifecycle:         registryapp.NewLifecycleService(store, inventory, nil, audit, repositories),
 		publicURL:         &url.URL{Scheme: "https", Host: "grom.example"},
 		logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

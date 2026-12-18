@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -28,6 +29,7 @@ type LifecycleService struct {
 	inventory    *InventoryService
 	distribution DistributionMetadata
 	audit        AuditRecorder
+	policyGate   *repositoryPolicyGate
 	now          func() time.Time
 	previewTTL   time.Duration
 }
@@ -37,10 +39,12 @@ func NewLifecycleService(
 	inventory *InventoryService,
 	distribution DistributionMetadata,
 	audit AuditRecorder,
+	repositories *RepositoryService,
 ) *LifecycleService {
 	return &LifecycleService{
 		store: store, inventory: inventory, distribution: distribution, audit: audit,
-		now: func() time.Time { return time.Now().UTC() }, previewTTL: 15 * time.Minute,
+		policyGate: &repositories.policyGate,
+		now:        func() time.Time { return time.Now().UTC() }, previewTTL: 15 * time.Minute,
 	}
 }
 
@@ -101,16 +105,24 @@ func evaluateLifecycle(
 	inventory []registrydomain.ManifestInventory,
 	now time.Time,
 ) ([]registrydomain.LifecyclePreviewItem, error) {
-	retention := make([]registrydomain.Policy, 0)
+	retention := enabledRetentionPolicies(policies)
+	if len(retention) == 0 {
+		return nil, fmt.Errorf("repository has no enabled retention policy")
+	}
+	return evaluateLifecycleRules(policies, retention, inventory, now), nil
+}
+
+func enabledRetentionPolicies(policies []registrydomain.Policy) []registrydomain.Policy {
+	var retention []registrydomain.Policy
 	for _, policy := range policies {
 		if policy.Enabled && policy.Type == constants.RepositoryPolicyRetention {
 			retention = append(retention, policy)
 		}
 	}
-	if len(retention) == 0 {
-		return nil, fmt.Errorf("repository has no enabled retention policy")
-	}
+	return retention
+}
 
+func evaluateLifecycleRules(policies, retention []registrydomain.Policy, inventory []registrydomain.ManifestInventory, now time.Time) []registrydomain.LifecyclePreviewItem {
 	protected := map[string][]string{}
 	for _, manifest := range inventory {
 		for _, policy := range policies {
@@ -128,9 +140,18 @@ func evaluateLifecycle(
 	}
 
 	referrerSubjects := map[string]struct{}{}
+	indexChildren := map[string]struct{}{}
 	for _, manifest := range inventory {
-		if manifest.SubjectDigest != "" && manifest.State != constants.InventoryStateDeleted {
+		if manifest.State == constants.InventoryStateDeleted || manifest.State == constants.InventoryStateMissing {
+			continue
+		}
+		if manifest.SubjectDigest != "" {
 			referrerSubjects[manifest.SubjectDigest] = struct{}{}
+		}
+		for _, platform := range manifest.Platforms {
+			if platform.Digest != "" && platform.Digest != manifest.Digest {
+				indexChildren[platform.Digest] = struct{}{}
+			}
 		}
 	}
 
@@ -150,7 +171,11 @@ func evaluateLifecycle(
 			}
 		}
 		sort.SliceStable(matching, func(i, j int) bool {
-			return lifecycleTime(matching[i]).After(lifecycleTime(matching[j]))
+			left, right := lifecycleTime(matching[i]), lifecycleTime(matching[j])
+			if left.Equal(right) {
+				return matching[i].Digest < matching[j].Digest
+			}
+			return left.After(right)
 		})
 		seen := map[string]struct{}{}
 		distinct := make([]registrydomain.ManifestInventory, 0, len(matching))
@@ -165,7 +190,7 @@ func evaluateLifecycle(
 		expireEnabled := retentionCriterionEnabled(policy.ExpireAfterDaysEnabled, policy.ExpireAfterDays)
 		for index, manifest := range distinct {
 			if keepLastEnabled && index < *policy.KeepLast {
-				keepReasons[manifest.Digest] = append(keepReasons[manifest.Digest], fmt.Sprintf("kept among the latest %d artifacts", *policy.KeepLast))
+				keepReasons[manifest.Digest] = append(keepReasons[manifest.Digest], fmt.Sprintf("kept among the latest %d digests", *policy.KeepLast))
 				continue
 			}
 			if expireEnabled {
@@ -174,13 +199,13 @@ func evaluateLifecycle(
 					keepReasons[manifest.Digest] = append(keepReasons[manifest.Digest], fmt.Sprintf("younger than %d days", *policy.ExpireAfterDays))
 					continue
 				}
-				eligibleReasons[manifest.Digest] = append(eligibleReasons[manifest.Digest], fmt.Sprintf("older than %d days", *policy.ExpireAfterDays))
+				eligibleReasons[manifest.Digest] = append(eligibleReasons[manifest.Digest], fmt.Sprintf("at least %d days old", *policy.ExpireAfterDays))
 			} else if keepLastEnabled {
-				eligibleReasons[manifest.Digest] = append(eligibleReasons[manifest.Digest], "outside the retained latest artifacts")
+				eligibleReasons[manifest.Digest] = append(eligibleReasons[manifest.Digest], "outside the retained latest digests")
 			}
 		}
 		for _, manifest := range inventory {
-			if manifest.State != constants.InventoryStateUntagged || manifest.UntaggedAt == nil ||
+			if manifest.State != constants.InventoryStateUntagged || len(manifest.Tags) != 0 || manifest.UntaggedAt == nil ||
 				!retentionCriterionEnabled(policy.UntaggedGraceDaysEnabled, policy.UntaggedGraceDays) {
 				continue
 			}
@@ -218,17 +243,30 @@ func evaluateLifecycle(
 			decision = constants.LifecycleDecisionBlocked
 			reasons = []string{"artifact has OCI referrers"}
 		}
+		if _, child := indexChildren[manifest.Digest]; child && decision != constants.LifecycleDecisionBlocked {
+			decision = constants.LifecycleDecisionBlocked
+			reasons = []string{"digest is referenced by a live OCI index"}
+		}
 		if len(reasons) == 0 {
 			reasons = []string{"not selected by the active retention policy"}
 		}
-		items = append(items, registrydomain.LifecyclePreviewItem{
+		item := registrydomain.LifecyclePreviewItem{
 			ManifestID: manifest.ID, Digest: manifest.Digest, MediaType: manifest.MediaType,
-			ArtifactType: manifest.ArtifactType, Tags: append([]string(nil), manifest.Tags...),
+			ArtifactType: manifest.ArtifactType, Tags: append([]string{}, manifest.Tags...),
 			Decision: decision, Reasons: reasons,
-		})
+		}
+		if decision == constants.LifecycleDecisionEligible && len(manifest.Platforms) > 0 {
+			for _, platform := range manifest.Platforms {
+				if platform.Digest != "" && platform.Digest != manifest.Digest {
+					item.ChildDigests = deletionChildDigestsExcept(manifest.Digest, inventory, keepReasons)
+					break
+				}
+			}
+		}
+		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Digest < items[j].Digest })
-	return items, nil
+	return items
 }
 
 func lifecycleTime(manifest registrydomain.ManifestInventory) time.Time {
@@ -279,6 +317,9 @@ func (s *LifecycleService) Execute(
 	if target.ProjectID != projectID {
 		return nil, fmt.Errorf("lifecycle preview does not belong to this project")
 	}
+	if preview.EvaluatorVersion != constants.LifecycleEvaluatorVersion || preview.PolicyVersion != target.PolicyVersion {
+		return nil, fmt.Errorf("lifecycle rules changed; create a new preview")
+	}
 	run := &registrydomain.LifecycleRun{
 		ID: foundation.NewID(), PreviewID: preview.ID, RepositoryID: target.ID,
 		Repository: target.Name, ActorID: actor.ID, Reason: reason,
@@ -297,6 +338,11 @@ func (s *LifecycleService) Execute(
 	if len(run.Items) == 0 {
 		return nil, fmt.Errorf("lifecycle preview has no eligible artifacts")
 	}
+	release, err := s.policyGate.acquire(target.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := s.store.AcquireLifecycleLock(ctx, target.ID, run.ID, run.StartedAt); err != nil {
 		return nil, err
 	}
@@ -335,7 +381,7 @@ func (s *LifecycleService) Execute(
 	freshTarget, repositoryErr := s.store.FindRepositoryByID(ctx, target.ID)
 	var currentDecisions []registrydomain.LifecyclePreviewItem
 	var decisionErr error
-	if repositoryErr == nil && reconcileErr == nil {
+	if repositoryErr == nil && reconcileErr == nil && freshTarget.PolicyVersion == preview.PolicyVersion {
 		currentDecisions, decisionErr = evaluateLifecycle(freshTarget.Policies, current, s.now())
 	}
 	eligible := map[string]registrydomain.LifecyclePreviewItem{}
@@ -350,7 +396,7 @@ func (s *LifecycleService) Execute(
 		expected := previewItems[item.Digest]
 		currentItem, stillEligible := eligible[item.Digest]
 		if reconcileErr != nil || repositoryErr != nil || decisionErr != nil || !stillEligible ||
-			!equalStrings(expected.Tags, currentItem.Tags) {
+			!equalStrings(expected.Tags, currentItem.Tags) || !equalStrings(expected.ChildDigests, currentItem.ChildDigests) {
 			item.Status = constants.LifecycleItemSkipped
 			item.Message = "artifact changed or is no longer eligible; create a new preview"
 			skipped++
@@ -375,11 +421,14 @@ func (s *LifecycleService) Execute(
 			item.Message = "artifact changed or is no longer eligible; create a new preview"
 			skipped++
 		} else {
-			children := deletionChildDigests(item.Digest, current)
 			deletedDigests, deletionErr := deleteManifestTree(
-				ctx, s.distribution, fullRepository, item.Digest, children, current,
+				ctx, s.distribution, fullRepository, item.Digest, expected.Tags, expected.ChildDigests, current,
 			)
-			if deletionErr != nil {
+			if errors.Is(deletionErr, errDeletionTagsChanged) {
+				item.Status = constants.LifecycleItemSkipped
+				item.Message = "artifact changed or is no longer eligible; create a new preview"
+				skipped++
+			} else if deletionErr != nil {
 				for _, deletedDigest := range deletedDigests {
 					_ = s.store.MarkManifestDeleted(ctx, target.ID, deletedDigest, s.now())
 					markInventoryDeleted(current, deletedDigest)

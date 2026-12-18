@@ -1002,13 +1002,16 @@ func (e ListServiceAccountsParamsStatus) Valid() bool {
 // APIToken defines model for APIToken.
 type APIToken struct {
 	// Access What the access key authenticates. `registry` exchanges for registry
-	// JWTs within the owner's project roles and also reads `/mcp`.
-	// `metadata` reads `/mcp` only and is refused at `/auth/token`.
-	Access           APITokenAccess     `json:"access"`
-	CreatedAt        time.Time          `json:"createdAt"`
-	ExpiresAt        *time.Time         `json:"expiresAt,omitempty"`
-	Id               openapi_types.UUID `json:"id"`
-	LastUsedAt       *time.Time         `json:"lastUsedAt,omitempty"`
+	// JWTs within the owner's project roles and also authenticates `/mcp`.
+	// `metadata` authenticates `/mcp` only and is refused at `/auth/token`.
+	Access     APITokenAccess     `json:"access"`
+	CreatedAt  time.Time          `json:"createdAt"`
+	ExpiresAt  *time.Time         `json:"expiresAt,omitempty"`
+	Id         openapi_types.UUID `json:"id"`
+	LastUsedAt *time.Time         `json:"lastUsedAt,omitempty"`
+
+	// LifecycleConfig Dedicated MCP retention configuration grant. Absent means false.
+	LifecycleConfig  *bool              `json:"lifecycleConfig,omitempty"`
 	Name             string             `json:"name"`
 	PublicId         string             `json:"publicId"`
 	RevokedAt        *time.Time         `json:"revokedAt,omitempty"`
@@ -1016,8 +1019,8 @@ type APIToken struct {
 }
 
 // APITokenAccess What the access key authenticates. `registry` exchanges for registry
-// JWTs within the owner's project roles and also reads `/mcp`.
-// `metadata` reads `/mcp` only and is refused at `/auth/token`.
+// JWTs within the owner's project roles and also authenticates `/mcp`.
+// `metadata` authenticates `/mcp` only and is refused at `/auth/token`.
 type APITokenAccess string
 
 // APITokenPage defines model for APITokenPage.
@@ -1229,7 +1232,10 @@ type CreateServiceAccountTokenRequest struct {
 	// Access Fixed when the key is created.
 	Access    *APITokenAccess `json:"access,omitempty"`
 	ExpiresAt *time.Time      `json:"expiresAt,omitempty"`
-	Name      string          `json:"name"`
+
+	// LifecycleConfig Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
+	LifecycleConfig *bool  `json:"lifecycleConfig,omitempty"`
+	Name            string `json:"name"`
 }
 
 // CreateUserRequest defines model for CreateUserRequest.
@@ -1371,7 +1377,10 @@ type LifecyclePreviewStatus string
 
 // LifecyclePreviewItem defines model for LifecyclePreviewItem.
 type LifecyclePreviewItem struct {
-	ArtifactType *string           `json:"artifactType,omitempty"`
+	ArtifactType *string `json:"artifactType,omitempty"`
+
+	// ChildDigests Untagged child digests included with this candidate in the preview.
+	ChildDigests *[]string         `json:"childDigests,omitempty"`
 	Decision     LifecycleDecision `json:"decision"`
 	Digest       string            `json:"digest"`
 	Id           string            `json:"id"`
@@ -1630,7 +1639,7 @@ type RepositoryPolicy struct {
 	Id                     openapi_types.UUID `json:"id"`
 	KeepLast               *int               `json:"keepLast,omitempty"`
 
-	// KeepLastEnabled Whether retaining the newest artifacts is active. When omitted, existing policies infer it from keepLast.
+	// KeepLastEnabled Whether retaining the newest distinct manifest digests is active. When omitted, existing policies infer it from keepLast.
 	KeepLastEnabled   *bool                `json:"keepLastEnabled,omitempty"`
 	PreventDeletion   *bool                `json:"preventDeletion,omitempty"`
 	PreventOverwrite  *bool                `json:"preventOverwrite,omitempty"`
@@ -1656,7 +1665,7 @@ type RepositoryPolicyInput struct {
 	ExpireAfterDaysEnabled *bool `json:"expireAfterDaysEnabled,omitempty"`
 	KeepLast               *int  `json:"keepLast,omitempty"`
 
-	// KeepLastEnabled Whether retaining the newest artifacts is active. When omitted, existing policies infer it from keepLast.
+	// KeepLastEnabled Whether retaining the newest distinct manifest digests is active. When omitted, existing policies infer it from keepLast.
 	KeepLastEnabled   *bool                `json:"keepLastEnabled,omitempty"`
 	PreventDeletion   *bool                `json:"preventDeletion,omitempty"`
 	PreventOverwrite  *bool                `json:"preventOverwrite,omitempty"`

@@ -1286,6 +1286,12 @@ function policySummary(policy: Repository['policies'][number]) {
               <span v-if="!item.tags.length" class="text-xs text-muted-foreground">Untagged</span>
             </div>
             <p class="mt-2 text-xs text-muted-foreground">{{ item.reasons.join(' · ') }}</p>
+            <div v-if="item.childDigests?.length" class="mt-2 text-xs text-muted-foreground">
+              <p>Also deletes these untagged child digests</p>
+              <ul>
+                <li v-for="digest in item.childDigests" :key="digest"><code class="break-all">{{ digest }}</code></li>
+              </ul>
+            </div>
           </Card>
         </div>
 

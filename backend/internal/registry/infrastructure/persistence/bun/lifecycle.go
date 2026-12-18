@@ -101,6 +101,7 @@ func (s *Store) upsertManifestObservationTx(
 		LastSeenAt: observedAt, UntaggedAt: &observedAt,
 	}
 	manifestInsert := tx.NewInsert().Model(model).
+		ModelTableExpr("registry_manifests AS current_manifest").
 		On("CONFLICT (repository_id, digest) DO UPDATE").
 		Set("media_type = EXCLUDED.media_type").
 		Set("artifact_type = EXCLUDED.artifact_type").
@@ -111,6 +112,8 @@ func (s *Store) upsertManifestObservationTx(
 		Set("classification_confidence = EXCLUDED.classification_confidence").
 		Set("manifest_size = EXCLUDED.manifest_size").
 		Set("last_seen_at = EXCLUDED.last_seen_at").
+		Set("untagged_at = CASE WHEN current_manifest.state IN (?, ?) THEN EXCLUDED.untagged_at ELSE current_manifest.untagged_at END",
+			constants.InventoryStateDeleted, constants.InventoryStateMissing).
 		Set("deleted_at = NULL")
 	if observation.PushedAt != nil {
 		manifestInsert = manifestInsert.Set("last_pushed_at = EXCLUDED.last_pushed_at").
@@ -541,12 +544,13 @@ func (s *Store) CreateLifecyclePreview(ctx context.Context, preview *registrydom
 		for i := range preview.Items {
 			reasons, _ := json.Marshal(preview.Items[i].Reasons)
 			tags, _ := json.Marshal(preview.Items[i].Tags)
+			children, _ := json.Marshal(preview.Items[i].ChildDigests)
 			item := &lifecyclePreviewItemModel{
 				ID: preview.Items[i].ID.String(), PreviewID: preview.ID.String(),
 				ManifestID: preview.Items[i].ManifestID.String(), Digest: preview.Items[i].Digest,
 				MediaType: preview.Items[i].MediaType, ArtifactType: preview.Items[i].ArtifactType,
 				Decision: preview.Items[i].Decision, ReasonsJSON: string(reasons),
-				ExpectedTagsJSON: string(tags), CreatedAt: preview.Items[i].CreatedAt,
+				ExpectedTagsJSON: string(tags), ChildDigestsJSON: string(children), CreatedAt: preview.Items[i].CreatedAt,
 			}
 			if _, err := tx.NewInsert().Model(item).Exec(ctx); err != nil {
 				return err
@@ -573,14 +577,17 @@ func (s *Store) FindLifecyclePreview(ctx context.Context, previewID foundation.I
 		CreatedAt: model.CreatedAt, ExpiresAt: model.ExpiresAt, PolicySnapshot: model.PolicySnapshotJSON,
 	}
 	for i := range items {
-		var reasons, tags []string
+		var reasons, tags, children []string
 		_ = json.Unmarshal([]byte(items[i].ReasonsJSON), &reasons)
 		_ = json.Unmarshal([]byte(items[i].ExpectedTagsJSON), &tags)
+		if err := json.Unmarshal([]byte(items[i].ChildDigestsJSON), &children); err != nil {
+			return nil, err
+		}
 		item := registrydomain.LifecyclePreviewItem{
 			ID: foundation.ID(items[i].ID), PreviewID: preview.ID,
 			ManifestID: foundation.ID(items[i].ManifestID), Digest: items[i].Digest,
 			MediaType: items[i].MediaType, ArtifactType: items[i].ArtifactType,
-			Decision: items[i].Decision, Reasons: reasons, Tags: tags, CreatedAt: items[i].CreatedAt,
+			Decision: items[i].Decision, Reasons: reasons, Tags: tags, ChildDigests: children, CreatedAt: items[i].CreatedAt,
 		}
 		preview.Items = append(preview.Items, item)
 		countDecision(preview, item.Decision)

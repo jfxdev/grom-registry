@@ -34,7 +34,7 @@ func forStorageDatabases(t *testing.T, test func(*testing.T, *bun.DB)) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = db.Close() })
-			if err := database.Migrate(ctx, db, kind, time.Second, slog.Default()); err != nil {
+			if err := database.Migrate(ctx, db, kind, 5*time.Second, slog.Default()); err != nil {
 				t.Fatal(err)
 			}
 			test(t, db)

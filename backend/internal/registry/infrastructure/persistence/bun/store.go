@@ -2,8 +2,9 @@ package bunstore
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 )
 
 type Store struct {
-	db *bun.DB
+	db bun.IDB
 }
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -26,7 +27,7 @@ func likeContains(value string) string {
 	return "%" + likeEscaper.Replace(value) + "%"
 }
 
-func New(db *bun.DB) *Store {
+func New(db bun.IDB) *Store {
 	return &Store{db: db}
 }
 
@@ -79,11 +80,12 @@ func (s *Store) ListRepositories(ctx context.Context, projectID foundation.ID) (
 	withUsage := make([]*registrydomain.Repository, 0, len(models))
 	for i := range models {
 		repository := toRepository(&models[i])
-		policies, err := s.listPolicies(ctx, repository.ID)
-		if err != nil {
+		if err := s.loadRepositoryPolicies(ctx, repository); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			return nil, err
 		}
-		repository.Policies = policies
 		withUsage = append(withUsage, repository)
 		result = append(result, *repository)
 	}
@@ -119,11 +121,12 @@ func (s *Store) ListRepositoriesPage(ctx context.Context, projectID foundation.I
 	withUsage := make([]*registrydomain.Repository, 0, minRepositoryPage(len(models), request.Limit))
 	for i := 0; i < minRepositoryPage(len(models), request.Limit); i++ {
 		repository := toRepository(&models[i])
-		policies, err := s.listPolicies(ctx, repository.ID)
-		if err != nil {
+		if err := s.loadRepositoryPolicies(ctx, repository); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			return foundation.PageResult[registrydomain.Repository]{}, err
 		}
-		repository.Policies = policies
 		withUsage = append(withUsage, repository)
 		result.Items = append(result.Items, *repository)
 	}
@@ -154,11 +157,9 @@ func (s *Store) FindRepository(ctx context.Context, projectID foundation.ID, nam
 		return nil, err
 	}
 	repository := toRepository(model)
-	policies, err := s.listPolicies(ctx, repository.ID)
-	if err != nil {
+	if err := s.loadRepositoryPolicies(ctx, repository); err != nil {
 		return nil, err
 	}
-	repository.Policies = policies
 	s.attachStorageUsage(ctx, repository)
 	return repository, nil
 }
@@ -169,11 +170,9 @@ func (s *Store) FindRepositoryByID(ctx context.Context, repositoryID foundation.
 		return nil, err
 	}
 	repository := toRepository(model)
-	policies, err := s.listPolicies(ctx, repository.ID)
-	if err != nil {
+	if err := s.loadRepositoryPolicies(ctx, repository); err != nil {
 		return nil, err
 	}
-	repository.Policies = policies
 	s.attachStorageUsage(ctx, repository)
 	return repository, nil
 }
@@ -274,6 +273,33 @@ func (s *Store) ReplaceRepositoryPolicies(
 	policies []registrydomain.Policy,
 	updatedAt time.Time,
 ) (int, error) {
+	return s.replacePolicies(ctx, repositoryID, expectedVersion, policies, updatedAt, nil)
+}
+
+func (s *Store) ReplaceRetentionPolicies(
+	ctx context.Context,
+	repositoryID foundation.ID,
+	expectedVersion int,
+	removed []foundation.ID,
+	policies []registrydomain.Policy,
+	updatedAt time.Time,
+) (int, error) {
+	if removed == nil {
+		removed = []foundation.ID{}
+	}
+	return s.replacePolicies(ctx, repositoryID, expectedVersion, policies, updatedAt, removed)
+}
+
+// A nil removed slice replaces the whole set. A non-nil slice names only the
+// retention rows that the application has authorized this replacement to edit.
+func (s *Store) replacePolicies(
+	ctx context.Context,
+	repositoryID foundation.ID,
+	expectedVersion int,
+	policies []registrydomain.Policy,
+	updatedAt time.Time,
+	removed []foundation.ID,
+) (int, error) {
 	nextVersion := expectedVersion + 1
 	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		result, err := tx.NewUpdate().Model((*repositoryModel)(nil)).
@@ -289,11 +315,16 @@ func (s *Store) ReplaceRepositoryPolicies(
 			return err
 		}
 		if rows != 1 {
-			return fmt.Errorf("repository policies changed; reload before saving")
+			return registrydomain.ErrPolicyVersionChanged
 		}
-		if _, err := tx.NewDelete().Model((*policyModel)(nil)).
-			Where("repository_id = ?", repositoryID.String()).Exec(ctx); err != nil {
-			return err
+		if removed == nil || len(removed) != 0 {
+			remove := tx.NewDelete().Model((*policyModel)(nil)).Where("repository_id = ?", repositoryID.String())
+			if removed != nil {
+				remove.Where("type = ? AND id IN (?)", constants.RepositoryPolicyRetention, bun.List(removed))
+			}
+			if _, err := remove.Exec(ctx); err != nil {
+				return err
+			}
 		}
 		for i := range policies {
 			model, err := fromPolicy(&policies[i])
@@ -309,22 +340,39 @@ func (s *Store) ReplaceRepositoryPolicies(
 	return nextVersion, err
 }
 
-func (s *Store) listPolicies(ctx context.Context, repositoryID foundation.ID) ([]registrydomain.Policy, error) {
-	var models []policyModel
-	if err := s.db.NewSelect().Model(&models).
-		Where("repository_id = ?", repositoryID.String()).
-		OrderExpr("created_at ASC").Scan(ctx); err != nil {
-		return nil, err
+func (s *Store) loadRepositoryPolicies(ctx context.Context, repository *registrydomain.Repository) error {
+	var rows []struct {
+		policyModel
+		RepositoryPolicyVersion int `bun:"repository_policy_version"`
 	}
-	result := make([]registrydomain.Policy, 0, len(models))
-	for i := range models {
-		policy, err := toPolicy(&models[i])
-		if err != nil {
-			return nil, err
+	// Read the policy set and its version in the same SELECT. The left join
+	// carries the current version even when the last policy has been removed.
+	if err := s.db.NewRaw(`
+		SELECT rp.*, rr.policy_version AS repository_policy_version
+		FROM registry_repositories AS rr
+		LEFT JOIN repository_policies AS rp ON rp.repository_id = rr.id
+		WHERE rr.id = ?
+		ORDER BY rp.created_at ASC
+	`, repository.ID).Scan(ctx, &rows); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return sql.ErrNoRows
+	}
+	policies := make([]registrydomain.Policy, 0, len(rows))
+	for i := range rows {
+		if rows[i].ID == "" {
+			continue
 		}
-		result = append(result, *policy)
+		policy, err := toPolicy(&rows[i].policyModel)
+		if err != nil {
+			return err
+		}
+		policies = append(policies, *policy)
 	}
-	return result, nil
+	repository.Policies = policies
+	repository.PolicyVersion = rows[0].RepositoryPolicyVersion
+	return nil
 }
 
 func fromRepository(repository *registrydomain.Repository) *repositoryModel {
