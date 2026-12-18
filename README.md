@@ -195,10 +195,16 @@ or push OCI content.
 
 To delegate configuration, grant a service account **Admin** membership in
 each target project. In **Service accounts → Access keys → New key**, choose
-**Lifecycle configuration**. The administration API equivalent is
+the base access, **Registry** or **Metadata only**, and also tick
+**Lifecycle configuration**. The grant combines with either base access and
+never changes registry permissions: a Registry key keeps pulling and pushing
+within the account's project roles, and a Metadata-only key still cannot
+pull or push. The key list shows the base access and a
+**+ Lifecycle configuration** badge. The administration API equivalent is
 `POST /api/v1/service-accounts/{id}/tokens` with
-`{"name":"Retention agent","access":"metadata","lifecycleConfig":true}`.
-Store the reveal-once secret in your MCP client's credential store. The
+`{"name":"Retention agent","access":"metadata","lifecycleConfig":true}`, or
+`"access":"registry"` for one key that a pipeline also uses with Docker or
+ORAS. Store the reveal-once secret in your MCP client's credential store. The
 grant is fixed when the key is issued. Revoke the key to remove this grant,
 or remove the account's Admin membership to end its access to that project.
 

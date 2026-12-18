@@ -27,7 +27,9 @@ test('an administrator completes the first-push journey through the public UI', 
   const runtime = await readRuntime()
   await signIn(page, runtime.publicURL)
 
-  const secret = await createProjectWithWriter(page, runtime.publicURL, 'Alpha', 'alpha', 'Alpha writer', 'alpha-writer')
+  // The pushing key also carries the lifecycle configuration grant, proving
+  // the grant leaves the key's registry access intact.
+  const secret = await createProjectWithWriter(page, runtime.publicURL, 'Alpha', 'alpha', 'Alpha writer', 'alpha-writer', { lifecycleConfig: true })
 
   const { digest, cleanup } = await pushFirstImage(runtime, 'alpha-writer', secret!)
   try {
@@ -123,7 +125,10 @@ async function signIn(page: import('@playwright/test').Page, publicURL: string) 
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
 }
 
-async function createProjectWithWriter(page: import('@playwright/test').Page, publicURL: string, projectName: string, slug: string, accountName: string, username: string) {
+async function createProjectWithWriter(
+  page: import('@playwright/test').Page, publicURL: string, projectName: string, slug: string, accountName: string, username: string,
+  options: { lifecycleConfig?: boolean } = {},
+) {
   await page.goto(`${publicURL}/projects`)
   await page.getByRole('button', { name: 'New project' }).click()
   await page.getByLabel('Name').fill(projectName)
@@ -147,10 +152,20 @@ async function createProjectWithWriter(page: import('@playwright/test').Page, pu
   if (!await keysPanel.isVisible()) await account.getByRole('button', { name: 'Keys' }).click()
   await keysPanel.getByRole('button', { name: 'New key' }).click()
   await keysPanel.getByLabel('Key name').fill('Acceptance key')
+  await expect(keysPanel.getByRole('radio', { name: /^Registry/ })).toBeChecked()
+  const lifecycleGrant = keysPanel.getByRole('checkbox', { name: /^Lifecycle configuration/ })
+  await expect(lifecycleGrant).not.toBeChecked()
+  if (options.lifecycleConfig) {
+    await lifecycleGrant.check()
+    await expect(lifecycleGrant).toBeChecked()
+  }
   await keysPanel.getByRole('button', { name: 'Create key' }).click()
   const secret = await page.locator('.secret-value code').textContent()
   expect(secret).toBeTruthy()
   await page.getByRole('button', { name: 'Close revealed key' }).click()
+  const keyRow = keysPanel.locator('.key-row', { hasText: 'Acceptance key' })
+  await expect(keyRow.getByText('Registry', { exact: true })).toBeVisible()
+  await expect(keyRow.getByText('+ Lifecycle configuration', { exact: true })).toHaveCount(options.lifecycleConfig ? 1 : 0)
 
   await page.goto(`${publicURL}/projects/${slug}`)
   await expect(page.getByRole('heading', { name: projectName, exact: true })).toBeVisible()

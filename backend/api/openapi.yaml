@@ -2195,7 +2195,7 @@ components:
           $ref: "#/components/schemas/APITokenAccess"
         lifecycleConfig:
           type: boolean
-          description: Dedicated MCP retention configuration grant. Absent means false.
+          description: Dedicated MCP retention configuration grant, combinable with registry or metadata access. Absent means false.
         createdAt:
           type: string
           format: date-time
@@ -2225,7 +2225,7 @@ components:
           description: Fixed when the key is created.
         lifecycleConfig:
           type: boolean
-          description: Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
+          description: Absent means false. Combines with either registry or metadata access and adds only MCP retention configuration for current project Admins; it never changes the key's registry permissions. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
         expiresAt:
           type: string
           format: date-time

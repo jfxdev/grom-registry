@@ -1010,7 +1010,7 @@ type APIToken struct {
 	Id         openapi_types.UUID `json:"id"`
 	LastUsedAt *time.Time         `json:"lastUsedAt,omitempty"`
 
-	// LifecycleConfig Dedicated MCP retention configuration grant. Absent means false.
+	// LifecycleConfig Dedicated MCP retention configuration grant, combinable with registry or metadata access. Absent means false.
 	LifecycleConfig  *bool              `json:"lifecycleConfig,omitempty"`
 	Name             string             `json:"name"`
 	PublicId         string             `json:"publicId"`
@@ -1233,7 +1233,7 @@ type CreateServiceAccountTokenRequest struct {
 	Access    *APITokenAccess `json:"access,omitempty"`
 	ExpiresAt *time.Time      `json:"expiresAt,omitempty"`
 
-	// LifecycleConfig Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
+	// LifecycleConfig Absent means false. Combines with either registry or metadata access and adds only MCP retention configuration for current project Admins; it never changes the key's registry permissions. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
 	LifecycleConfig *bool  `json:"lifecycleConfig,omitempty"`
 	Name            string `json:"name"`
 }

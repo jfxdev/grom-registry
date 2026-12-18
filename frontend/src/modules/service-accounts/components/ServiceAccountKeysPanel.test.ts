@@ -37,6 +37,7 @@ describe('ServiceAccountKeysPanel', () => {
         { id: 'key-1', publicId: 'key-1', name: 'CI', serviceAccountId: 'account-1', access: 'registry', createdAt: '2026-08-11T00:00:00Z' },
         { id: 'key-2', publicId: 'key-2', name: 'Deploy', serviceAccountId: 'account-1', access: 'metadata', lifecycleConfig: true, createdAt: '2026-08-11T00:00:00Z' },
         { id: 'key-3', publicId: 'key-3', name: 'Gateway', serviceAccountId: 'account-1', access: 'metadata', createdAt: '2026-08-11T00:00:00Z' },
+        { id: 'key-4', publicId: 'key-4', name: 'Release', serviceAccountId: 'account-1', access: 'registry', lifecycleConfig: true, createdAt: '2026-08-11T00:00:00Z' },
       ],
       activeCount: 3,
       maxActiveCount: 3,
@@ -76,40 +77,51 @@ describe('ServiceAccountKeysPanel', () => {
     wrapper.unmount()
   })
 
-  it('distinguishes lifecycle configuration from metadata-only keys in the list', async () => {
+  it('shows each key access level combined with the lifecycle configuration grant', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    const rows = wrapper.findAll('.key-row')
-    expect(rows).toHaveLength(3)
-    expect(rows[0]!.text()).not.toContain('Metadata only')
-    expect(rows[1]!.text()).toContain('Lifecycle configuration')
-    expect(rows[2]!.text()).toContain('Metadata only')
+    const badges = wrapper.findAll('.key-row').map((row) => row.findAll('.key-meta > *').map((badge) => badge.text()).slice(0, -1))
+    expect(badges).toHaveLength(4)
+    expect(badges[0]).toEqual(['Registry', 'Active', 'Last used never'])
+    expect(badges[1]).toEqual(['Metadata only', '+ Lifecycle configuration', 'Active', 'Last used never'])
+    expect(badges[2]).toEqual(['Metadata only', 'Active', 'Last used never'])
+    expect(badges[3]).toEqual(['Registry', '+ Lifecycle configuration', 'Active', 'Last used never'])
   })
 
-  it('provisions registry, metadata-only and lifecycle configuration keys', async () => {
+  it('provisions either access level with or without the lifecycle configuration grant', async () => {
     mocks.listServiceAccountTokens.mockResolvedValue({ items: [], activeCount: 0, maxActiveCount: 3 })
     mocks.createServiceAccountToken.mockResolvedValue({ token: {}, secret: 'grm_public_secret' })
     const wrapper = mountPanel(document.body)
     await flushPromises()
 
-    const createWith = async (keyName: string, access?: 'metadata' | 'lifecycle-config') => {
+    const createWith = async (keyName: string, access: 'registry' | 'metadata', lifecycleConfig: boolean) => {
       await wrapper.findAll('button').find((button) => button.text().includes('New key'))!.trigger('click')
       const dialog = wrapper.get('dialog[aria-labelledby="create-access-key-title"]')
-      expect(dialog.get<HTMLInputElement>('input[value="registry"]').element.checked).toBe(true)
+      const registry = dialog.get<HTMLInputElement>('input[type="radio"][value="registry"]')
+      const metadata = dialog.get<HTMLInputElement>('input[type="radio"][value="metadata"]')
+      const grant = dialog.get<HTMLInputElement>('input[type="checkbox"][name="key-lifecycle-config"]')
+      expect(registry.element.checked).toBe(true)
+      expect(grant.element.checked).toBe(false)
       await dialog.get('input[required]').setValue(keyName)
-      if (access) await dialog.get(`input[value="${access}"]`).setValue(true)
+      if (lifecycleConfig) await grant.setValue(true)
+      if (access === 'metadata') await metadata.setValue(true)
+      expect(registry.element.checked).toBe(access === 'registry')
+      expect(metadata.element.checked).toBe(access === 'metadata')
+      expect(grant.element.checked).toBe(lifecycleConfig)
       await dialog.get('form').trigger('submit')
       await flushPromises()
+      const [, body] = mocks.createServiceAccountToken.mock.lastCall!
+      expect(body).toMatchObject({ name: keyName, access })
+      expect('lifecycleConfig' in body).toBe(lifecycleConfig)
+      if (lifecycleConfig) expect(body.lifecycleConfig).toBe(true)
     }
 
-    await createWith('Pipeline')
-    expect(mocks.createServiceAccountToken).toHaveBeenLastCalledWith('account-1', expect.objectContaining({ name: 'Pipeline', access: 'registry' }))
-
-    await createWith('Gateway', 'metadata')
-    expect(mocks.createServiceAccountToken).toHaveBeenLastCalledWith('account-1', expect.objectContaining({ name: 'Gateway', access: 'metadata' }))
-    await createWith('Retention', 'lifecycle-config')
-    expect(mocks.createServiceAccountToken).toHaveBeenLastCalledWith('account-1', expect.objectContaining({ name: 'Retention', access: 'metadata', lifecycleConfig: true }))
+    await createWith('Pipeline', 'registry', false)
+    await createWith('Gateway', 'metadata', false)
+    await createWith('Retention', 'metadata', true)
+    await createWith('Release', 'registry', true)
+    expect(mocks.createServiceAccountToken).toHaveBeenCalledTimes(4)
     wrapper.unmount()
   })
 })

@@ -20,6 +20,12 @@ func (f issuanceAuditFunc) Record(ctx context.Context, actor foundation.Principa
 }
 
 func TestLifecycleKeyIssuanceRollsBackWhenAuditFails(t *testing.T) {
+	for _, access := range []string{constants.APITokenAccessMetadata, constants.APITokenAccessRegistry} {
+		t.Run(access, func(t *testing.T) { testLifecycleKeyIssuanceRollsBackWhenAuditFails(t, access) })
+	}
+}
+
+func testLifecycleKeyIssuanceRollsBackWhenAuditFails(t *testing.T, access string) {
 	forEachIdentityRepositoryDatabase(t, func(t *testing.T, ctx context.Context, db *bun.DB) {
 		now := time.Now().UTC()
 		account := &identity.ServiceAccount{ID: foundation.NewID(), Name: "Retention agent", Username: "retention-" + foundation.NewID().String(), CreatedAt: now}
@@ -40,7 +46,7 @@ func TestLifecycleKeyIssuanceRollsBackWhenAuditFails(t *testing.T) {
 			})
 		})
 		options := identityapp.AccessKeyOptions{
-			Access: constants.APITokenAccessMetadata, LifecycleConfig: true,
+			Access: access, LifecycleConfig: true,
 			Issuer: foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()},
 		}
 		if key, err := service.IssueServiceAccountAPIToken(ctx, account.ID, "retention", options); key != nil || !errors.Is(err, identityapp.ErrLifecycleKeyIssuance) {
@@ -61,6 +67,10 @@ func TestLifecycleKeyIssuanceRollsBackWhenAuditFails(t *testing.T) {
 		key, err := service.IssueServiceAccountAPIToken(ctx, account.ID, "retention", options)
 		if err != nil || key == nil || !key.Token.LifecycleConfig {
 			t.Fatalf("audited issuance failed: %v", err)
+		}
+		persisted, err := New(db).FindAPITokenByPublicID(ctx, key.Token.PublicID)
+		if err != nil || !persisted.LifecycleConfig || persisted.Access != access {
+			t.Fatalf("persisted grant = %#v, %v", persisted, err)
 		}
 		stored, err := New(db).CountActiveServiceAccountAPITokens(ctx, account.ID, time.Now().UTC())
 		if err != nil || stored != 1 {

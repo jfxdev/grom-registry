@@ -329,10 +329,14 @@ or total capacity belongs to host/provider monitoring.
   failure limiter, audits failures as `identity.registry_auth_failed` with
   `channel: mcp`, and is drained by backup quiescence for credential last use
   and policy changes. Only `replace_retention_config` writes business state.
-  It requires a service-account key issued with `access: metadata` and the
-  separate `lifecycleConfig: true` grant, plus current project Admin membership.
-  The grant leaves registry exchange disabled, uses an additive field rather
-  than expanding the closed access enum, and defaults off on legacy keys.
+  It requires a service-account key issued with the separate
+  `lifecycleConfig: true` grant, plus current project Admin membership. The
+  grant combines with `access: registry` or `access: metadata` and never
+  changes the key's `/auth/token` behaviour: metadata keys stay refused and
+  registry keys keep exactly their role-based pull/push. It uses an additive
+  field rather than expanding the closed access enum, and defaults off on
+  legacy keys. The `api_tokens.lifecycle_config` CHECK allows it only on
+  service-account keys.
   Commit grant issuance and the issuing administrator's audit event together
   before revealing the credential.
   Commit the repository-wide version check, editable retention replacement,
