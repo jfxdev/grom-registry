@@ -65,6 +65,11 @@ func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
 		t.Fatal(err)
 	}
 	identity := identityapp.New(identitystore.New(db), time.Hour)
+	identity.SetLifecycleKeyTransaction(func(ctx context.Context, write func(context.Context, identityapp.LifecycleKeyWriter, identityapp.LifecycleKeyAuditRecorder) error) error {
+		return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return write(ctx, identitystore.New(tx), auditapp.New(auditstore.New(tx)))
+		})
+	})
 	if err := identity.BootstrapAdmin(ctx, "admin@example.com", "admin", "secret-password"); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +127,7 @@ func newMCPTestStack(t *testing.T, failureLimit int) *mcpTestStack {
 	server, err := New(
 		identity, audit, projects, repositories, inventory,
 		registryapp.NewArtifactDeletionService(store, repositories, inventory, nil, audit),
-		registryapp.NewLifecycleService(store, inventory, nil, audit),
+		registryapp.NewLifecycleService(store, inventory, nil, audit, repositories),
 		nil, nil, http.NotFoundHandler(), slog.New(slog.NewTextHandler(io.Discard, nil)),
 		"https://grom.example", true, false, "strict", false,
 		SecurityOptions{AuthFailureLimit: failureLimit, AuthFailureWindow: time.Minute, AuthBlockDuration: time.Minute},
@@ -321,12 +326,34 @@ func TestMCPRetentionConfigurationRoundTrip(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &key); err != nil {
 				t.Fatal(err)
 			}
+		} else if strings.Contains(response.Body.String(), "\"secret\"") || strings.Contains(response.Body.String(), "reject test audit") {
+			t.Fatal("failed issuance exposed a secret or an internal error")
 		}
 		return key
 	}
 	issue(`{"name":"invalid","access":"registry","lifecycleConfig":true}`, http.StatusBadRequest)
 	issue(`{"name":"invalid","access":"metadata","lifecycleConfiguration":true}`, http.StatusBadRequest)
+	if _, err := stack.db.ExecContext(ctx, `CREATE TRIGGER reject_issuance_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'reject test audit'); END`); err != nil {
+		t.Fatal(err)
+	}
+	issue(`{"name":"must roll back","access":"metadata","lifecycleConfig":true}`, http.StatusInternalServerError)
+	if count, err := stack.identity.CountActiveServiceAccountAPITokens(ctx, stack.accountID); err != nil || count != 1 {
+		t.Fatalf("issuance failure left %d active keys, want one: %v", count, err)
+	}
+	if _, err := stack.db.ExecContext(ctx, "DROP TRIGGER reject_issuance_audit"); err != nil {
+		t.Fatal(err)
+	}
 	key := issue(`{"name":"retention","access":"metadata","lifecycleConfig":true}`, http.StatusCreated)
+	events, err := auditstore.New(stack.db).List(ctx, auditdomain.Filter{Action: constants.AuditAccessKeyCreated}, foundation.PageRequest{Limit: 10})
+	if err != nil || len(events.Items) != 1 {
+		t.Fatalf("expected exactly one persisted grant issuance event, got %d: %v", len(events.Items), err)
+	}
+	issuance := events.Items[0]
+	if issuance.ActorID != stack.adminRef.ID || issuance.ResourceID != stack.accountID ||
+		!strings.Contains(string(issuance.Metadata), key.Token.ID.String()) ||
+		!strings.Contains(string(issuance.Metadata), `"lifecycleConfig":true`) || strings.Contains(string(issuance.Metadata), key.Secret) {
+		t.Fatal("grant issuance was not attributed to the administrator and key")
+	}
 	readonly := issue(`{"name":"read-only","access":"metadata"}`, http.StatusCreated)
 	if !key.Token.LifecycleConfig || readonly.Token.LifecycleConfig {
 		t.Fatal("key grant was not returned as provisioned")

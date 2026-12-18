@@ -1233,7 +1233,7 @@ type CreateServiceAccountTokenRequest struct {
 	Access    *APITokenAccess `json:"access,omitempty"`
 	ExpiresAt *time.Time      `json:"expiresAt,omitempty"`
 
-	// LifecycleConfig Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Fixed when the key is created and revoked with the key.
+	// LifecycleConfig Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
 	LifecycleConfig *bool  `json:"lifecycleConfig,omitempty"`
 	Name            string `json:"name"`
 }

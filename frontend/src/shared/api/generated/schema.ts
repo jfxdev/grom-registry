@@ -1110,7 +1110,7 @@ export interface components {
              * @default registry
              */
             access: components["schemas"]["APITokenAccess"];
-            /** @description Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Fixed when the key is created and revoked with the key. */
+            /** @description Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key. */
             lifecycleConfig?: boolean;
             /** Format: date-time */
             expiresAt?: string | null;
@@ -2260,6 +2260,15 @@ export interface operations {
             };
             /** @description Service account already has the maximum number of active access keys */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description A lifecycle configuration key could not be issued and audited */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

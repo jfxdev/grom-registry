@@ -29,6 +29,7 @@ type RepositoryService struct {
 	existingProbe              func(context.Context, string) (bool, error)
 	audit                      AuditRecorder
 	retentionPolicyTransaction RetentionPolicyTransaction
+	policyGate                 repositoryPolicyGate
 	// pendingCreationAudits maps a pull-through repository ID to the creation
 	// event that could not be recorded yet.
 	pendingCreationAudits sync.Map
@@ -334,6 +335,11 @@ func (s *RepositoryService) ReplacePolicies(
 		policies[i].CreatedAt = now
 		policies[i].UpdatedAt = now
 	}
+	release, err := s.policyGate.acquire(repositoryID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	version, err := s.store.ReplaceRepositoryPolicies(ctx, target.ID, expectedVersion, policies, now)
 	if err != nil {
 		return nil, err

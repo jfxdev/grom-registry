@@ -1041,21 +1041,28 @@ func (s *Server) createServiceAccountToken(w http.ResponseWriter, r *http.Reques
 	if !decodeJSON(w, r, &input) {
 		return
 	}
+	issuer := principalForUser(userFromContext(r.Context()))
 	created, err := s.identity.IssueServiceAccountAPIToken(
 		r.Context(), foundation.ID(chi.URLParam(r, "id")), input.Name,
-		identityapp.AccessKeyOptions{Access: input.Access, ExpiresAt: input.ExpiresAt, LifecycleConfig: input.LifecycleConfig},
+		identityapp.AccessKeyOptions{Access: input.Access, ExpiresAt: input.ExpiresAt, LifecycleConfig: input.LifecycleConfig, Issuer: issuer},
 	)
 	if err != nil {
 		if errors.Is(err, identitydomain.ErrServiceAccountAccessKeyLimit) {
 			writeError(w, r, http.StatusConflict, "access_key_limit_reached", err.Error())
 			return
 		}
+		if errors.Is(err, identityapp.ErrLifecycleKeyIssuance) {
+			s.internalError(w, r, err)
+			return
+		}
 		writeError(w, r, http.StatusBadRequest, "invalid_token", err.Error())
 		return
 	}
-	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditAccessKeyCreated, constants.AuditResourceServiceAccount,
-		foundation.ID(chi.URLParam(r, "id")), map[string]any{"tokenId": created.Token.ID, "access": created.Token.Access,
-			"expiresAt": created.Token.ExpiresAt, "lifecycleConfig": created.Token.LifecycleConfig})
+	if !created.Token.LifecycleConfig {
+		_ = s.recordAudit(r, issuer, constants.AuditAccessKeyCreated, constants.AuditResourceServiceAccount,
+			created.Token.ServiceAccountID, map[string]any{"tokenId": created.Token.ID, "access": created.Token.Access,
+				"expiresAt": created.Token.ExpiresAt, "lifecycleConfig": false})
+	}
 	writeJSON(w, http.StatusCreated, created)
 }
 

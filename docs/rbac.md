@@ -138,7 +138,9 @@ when the account is a Writer or Admin, and records the attempt as a failed
 registry authentication with reason `metadata_only_key`. Use a metadata key
 for an agent or gateway that must read tags and digests but must never pull
 or push. An administrator can add the optional `lifecycleConfig` grant when
-issuing a `metadata` key. The grant is revoked with the key. Keys that existed before access levels were introduced keep
+issuing a `metadata` key. Grom commits the key and its issuance audit event
+together before returning the secret. The grant is revoked with the key.
+Keys that existed before access levels were introduced keep
 `registry`. Viewer profile tokens are always `registry` (pull-only). Revocation and expiry are checked at the next
 token exchange or MCP request, and successful authentication updates last use.
 To keep stateless MCP clients cheap, Grom remembers a successful Argon2id key
@@ -213,7 +215,8 @@ installation Viewer.
   grant, including for accounts with project Admin membership. Retention rules
   with a tag exclusion are visible to Admins and edited through the web API.
 - The save and its audit event commit together. The event identifies the
-  actor, credential ID, repository, and policy versions. Installation
+  actor, credential ID, repository, and policy versions. Policy saves for the
+  target repository are rejected while its lifecycle runs. Installation
   administration and destructive operations use the web control plane.
 - The lifecycle configuration grant leaves the key's OCI access at metadata
   only. Viewer profile tokens still grant pull only at `/auth/token`.

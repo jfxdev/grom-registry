@@ -14,12 +14,12 @@ import (
 )
 
 type Repository struct {
-	db *bun.DB
+	db bun.IDB
 }
 
 const disableUserAdvisoryLockKey int64 = 0x47524f4d5f41444d
 
-func New(db *bun.DB) *Repository {
+func New(db bun.IDB) *Repository {
 	return &Repository{db: db}
 }
 

@@ -25,15 +25,17 @@ var (
 	// presented for a registry token exchange.
 	ErrRegistryAccessNotGranted = errors.New("access key is limited to metadata reads")
 	ErrInvalidAccessKeyAccess   = errors.New("access must be registry or metadata")
+	ErrLifecycleKeyIssuance     = errors.New("lifecycle configuration key could not be issued")
 )
 
 const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 type Service struct {
-	repository   identity.Repository
-	sessionTTL   time.Duration
-	apiKeyCache  *apiKeyVerificationCache
-	verifySecret func(hash, secret string) bool
+	repository              identity.Repository
+	sessionTTL              time.Duration
+	apiKeyCache             *apiKeyVerificationCache
+	verifySecret            func(hash, secret string) bool
+	lifecycleKeyTransaction LifecycleKeyTransaction
 }
 
 type CreatedToken struct {
@@ -396,6 +398,7 @@ type AccessKeyOptions struct {
 	Access          string
 	ExpiresAt       *time.Time
 	LifecycleConfig bool
+	Issuer          foundation.PrincipalRef
 }
 
 func (s *Service) IssueServiceAccountAPIToken(ctx context.Context, serviceAccountID foundation.ID, name string, options AccessKeyOptions) (*CreatedToken, error) {
@@ -435,9 +438,7 @@ func (s *Service) IssueServiceAccountAPIToken(ctx context.Context, serviceAccoun
 	if token.Name == "" {
 		return nil, fmt.Errorf("token name is required")
 	}
-	if err := s.repository.CreateServiceAccountAPIToken(
-		ctx, &token, now, constants.MaxActiveServiceAccountAccessKeys,
-	); err != nil {
+	if err := s.persistServiceAccountKey(ctx, &token, options.Issuer); err != nil {
 		return nil, err
 	}
 	return &CreatedToken{Token: token, Secret: "grm_" + publicID + "_" + secret}, nil

@@ -78,6 +78,10 @@ func TestRetentionToolAuthorizationAndReplacement(t *testing.T) {
 	if _, err := tools.replaceRetentionConfig(ctx, admin, input); !errors.Is(err, errRetentionVersion) {
 		t.Fatalf("raced replacement returned %v", err)
 	}
+	transactionErr = registryapp.ErrRepositoryPolicyBusy
+	if _, err := tools.replaceRetentionConfig(ctx, admin, input); !errors.Is(err, errRetentionBusy) {
+		t.Fatalf("replacement during lifecycle returned %v", err)
+	}
 }
 
 func TestRetentionSimulationExplicitClearAndPagination(t *testing.T) {

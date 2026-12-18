@@ -102,7 +102,7 @@ func TestSimulateRetentionUsesInventoryAndPreservesProtection(t *testing.T) {
 		{Digest: "sha256:protected", Tags: []string{"prod", "dev-one"}, State: constants.InventoryStateActive, FirstSeenAt: now.Add(-72 * time.Hour)},
 		{Digest: "sha256:eligible", Tags: []string{"dev-two"}, State: constants.InventoryStateActive, FirstSeenAt: now.Add(-72 * time.Hour)},
 	}}
-	service := NewLifecycleService(store, nil, nil, nil)
+	service := NewLifecycleService(store, nil, nil, nil, NewRepositoryService(store))
 	service.now = func() time.Time { return now }
 	ctx := context.Background()
 	age := 2

@@ -282,7 +282,7 @@ or total capacity belongs to host/provider monitoring.
 - Repository policy sets are replaceable by project administrators under the repository's optimistic `policyVersion`; never silently overwrite a stale policy set.
 - External registry clients never receive `delete`. Manual artifact deletion resolves and deletes a manifest by digest through the authenticated control plane; blob garbage collection remains a separate operator action.
 - Retention policy configuration supports an inventory-backed dry-run and an explicit, audited manual execution. Selecting retention never deletes content by itself; scheduled autopurge is not implemented.
-- Lifecycle execution must reconcile with Distribution, revalidate every candidate immediately before deletion, and skip changed content. Saved previews bind to the current evaluator and policy versions and record the exact child digest set. A live index child cannot be selected independently, and an active untagged grace period prevents its inclusion in index deletion.
+- Lifecycle execution must reconcile with Distribution, revalidate every candidate immediately before deletion, and skip changed content. Saved previews bind to the current evaluator and policy versions and record the exact child digest set. A live index child cannot be selected independently, and an active untagged grace period prevents its inclusion in index deletion. Share the per-repository policy gate between lifecycle execution and both policy write paths for the single active Grom process. Read the repository's policies and policy version from the same database snapshot.
 - OCI subject/referrer relationships are inventoried and block lifecycle deletion in the current implementation. Do not add cascade deletion without an explicit policy and roadmap decision.
 - Deleting an image index may additionally delete only its untagged child manifests proven unreferenced by another live index, tag, or OCI referrer. Keep this distinct from forbidden OCI subject/referrer cascade deletion, expose the exact child set in the preview, and revalidate every digest before deletion.
 - Manual artifact deletion also blocks subjects with referrers and referrer artifacts. It must persist the operation, update inventory, and audit the outcome; do not bypass the application service from an HTTP handler.
@@ -333,6 +333,8 @@ or total capacity belongs to host/provider monitoring.
   separate `lifecycleConfig: true` grant, plus current project Admin membership.
   The grant leaves registry exchange disabled, uses an additive field rather
   than expanding the closed access enum, and defaults off on legacy keys.
+  Commit grant issuance and the issuing administrator's audit event together
+  before revealing the credential.
   Commit the repository-wide version check, editable retention replacement,
   and audit together. Preserve retention rules that also exclude tags from
   lifecycle and all other policies. No destructive or administrative tools.

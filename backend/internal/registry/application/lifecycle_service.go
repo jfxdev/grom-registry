@@ -29,6 +29,7 @@ type LifecycleService struct {
 	inventory    *InventoryService
 	distribution DistributionMetadata
 	audit        AuditRecorder
+	policyGate   *repositoryPolicyGate
 	now          func() time.Time
 	previewTTL   time.Duration
 }
@@ -38,10 +39,12 @@ func NewLifecycleService(
 	inventory *InventoryService,
 	distribution DistributionMetadata,
 	audit AuditRecorder,
+	repositories *RepositoryService,
 ) *LifecycleService {
 	return &LifecycleService{
 		store: store, inventory: inventory, distribution: distribution, audit: audit,
-		now: func() time.Time { return time.Now().UTC() }, previewTTL: 15 * time.Minute,
+		policyGate: &repositories.policyGate,
+		now:        func() time.Time { return time.Now().UTC() }, previewTTL: 15 * time.Minute,
 	}
 }
 
@@ -335,6 +338,11 @@ func (s *LifecycleService) Execute(
 	if len(run.Items) == 0 {
 		return nil, fmt.Errorf("lifecycle preview has no eligible artifacts")
 	}
+	release, err := s.policyGate.acquire(target.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := s.store.AcquireLifecycleLock(ctx, target.ID, run.ID, run.StartedAt); err != nil {
 		return nil, err
 	}
@@ -408,9 +416,7 @@ func (s *LifecycleService) Execute(
 		stillCurrent, revalidationErr := s.revalidateLifecycleCandidate(
 			ctx, fullRepository, item.Digest, currentItem.Tags,
 		)
-		latest, versionErr := s.store.FindRepositoryByID(ctx, target.ID)
-		if _, exists := currentByDigest[item.Digest]; !exists || !stillCurrent || revalidationErr != nil ||
-			versionErr != nil || latest.PolicyVersion != preview.PolicyVersion {
+		if _, exists := currentByDigest[item.Digest]; !exists || !stillCurrent || revalidationErr != nil {
 			item.Status = constants.LifecycleItemSkipped
 			item.Message = "artifact changed or is no longer eligible; create a new preview"
 			skipped++

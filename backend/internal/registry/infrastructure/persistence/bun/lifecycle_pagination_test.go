@@ -29,6 +29,11 @@ func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T
 		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, 0, []registrydomain.Policy{protected, oldRule}, now); err != nil {
 			t.Fatal(err)
 		}
+		// Capture the repository row before another request commits new policies.
+		previous, err := store.FindRepositoryByID(ctx, repositoryID)
+		if err != nil || previous.PolicyVersion != 1 {
+			t.Fatalf("initial policy version: %#v, %v", previous, err)
+		}
 		newRule := registrydomain.Policy{ID: foundation.NewID(), RepositoryID: repositoryID, Type: constants.RepositoryPolicyRetention, Version: 2, CreatedAt: now, UpdatedAt: now}
 		version, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{oldRule.ID}, []registrydomain.Policy{newRule}, now)
 		if err != nil || version != 2 {
@@ -36,6 +41,10 @@ func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T
 		}
 		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, 1, []foundation.ID{newRule.ID}, nil, now); !errors.Is(err, registrydomain.ErrPolicyVersionChanged) {
 			t.Fatalf("stale replacement error = %v", err)
+		}
+		if err := store.loadRepositoryPolicies(ctx, previous); err != nil || previous.PolicyVersion != version ||
+			!slices.ContainsFunc(previous.Policies, func(policy registrydomain.Policy) bool { return policy.ID == newRule.ID }) {
+			t.Fatalf("policy read combined the new rules with an old version: %#v, %v", previous, err)
 		}
 		saved, err := store.FindRepositoryByID(ctx, repositoryID)
 		if err != nil || len(saved.Policies) != 2 ||
@@ -60,6 +69,12 @@ func TestRetentionWritesPreserveNonEditedPoliciesAndPreviewChildren(t *testing.T
 		loaded, err := store.FindLifecyclePreview(ctx, preview.ID)
 		if err != nil || len(loaded.Items) != 1 || !slices.Equal(loaded.Items[0].ChildDigests, []string{child}) {
 			t.Fatalf("stored child plan = %#v, error %v", loaded, err)
+		}
+		if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, version, nil, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.loadRepositoryPolicies(ctx, previous); err != nil || previous.PolicyVersion != version+1 || len(previous.Policies) != 0 {
+			t.Fatalf("policy read lost the cleared version: %#v, %v", previous, err)
 		}
 	})
 }

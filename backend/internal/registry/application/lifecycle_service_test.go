@@ -144,6 +144,7 @@ type lifecycleExecutionDistribution struct {
 	resolveCalls  int
 	referrerCalls int
 	deletionCalls int
+	beforeDelete  func(context.Context)
 }
 
 type rejectingLifecycleAudit struct{}
@@ -196,10 +197,13 @@ func (d *lifecycleExecutionDistribution) ListReferrers(
 }
 
 func (d *lifecycleExecutionDistribution) DeleteManifest(
-	context.Context,
-	string,
-	string,
+	ctx context.Context,
+	_ string,
+	_ string,
 ) error {
+	if d.beforeDelete != nil {
+		d.beforeDelete(ctx)
+	}
 	d.deletionCalls++
 	return nil
 }
@@ -458,7 +462,7 @@ func TestLifecycleExecutionSkipsNewAliasAndStalePreview(t *testing.T) {
 	}}}
 	inventoryService := NewInventoryService(store)
 	inventoryService.SetDistribution(distribution)
-	service := NewLifecycleService(store, inventoryService, distribution, nil)
+	service := NewLifecycleService(store, inventoryService, distribution, nil, NewRepositoryService(store))
 	service.now = func() time.Time { return now }
 	actor := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}
 	if _, err := service.Execute(context.Background(), repository.ProjectID, "demo", store.preview.ID, "test", actor); err == nil || distribution.listTagsCalls != 0 {
@@ -514,13 +518,33 @@ func TestLifecycleExecutionReconcilesOnceAndRevalidatesEachCandidate(t *testing.
 	}}
 	inventoryService := NewInventoryService(store)
 	inventoryService.SetDistribution(distribution)
-	service := NewLifecycleService(store, inventoryService, distribution, nil)
+	repositories := NewRepositoryService(store)
+	repositories.SetRetentionPolicyTransaction(func(context.Context, func(context.Context, registrydomain.RetentionPolicyWriter, AuditRecorder) error) error {
+		t.Error("MCP policy replacement started a transaction during deletion")
+		return errors.New("unexpected policy replacement")
+	})
+	actor := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}
+	distribution.beforeDelete = func(ctx context.Context) {
+		if _, err := repositories.ReplacePolicies(ctx, projectID, repositoryID, 0, nil, actor); !errors.Is(err, ErrRepositoryPolicyBusy) {
+			t.Errorf("web policy replacement during deletion: %v", err)
+		}
+		if _, err := repositories.ReplaceRetentionRules(ctx, projectID, repositoryID, 0, nil, actor, "key"); !errors.Is(err, ErrRepositoryPolicyBusy) {
+			t.Errorf("MCP policy replacement during deletion: %v", err)
+		}
+	}
+	service := NewLifecycleService(store, inventoryService, distribution, nil, repositories)
 	service.now = func() time.Time { return now }
 
-	run, err := service.Execute(
-		context.Background(), projectID, "payments", previewID, "cleanup",
-		foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()},
-	)
+	release, err := repositories.policyGate.acquire(repositoryID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, blocked := service.Execute(context.Background(), projectID, "payments", previewID, "cleanup", actor)
+	release()
+	if !errors.Is(blocked, ErrRepositoryPolicyBusy) || distribution.deletionCalls != 0 {
+		t.Fatalf("lifecycle reached deletion during a policy write: %v", blocked)
+	}
+	run, err := service.Execute(context.Background(), projectID, "payments", previewID, "cleanup", actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +633,7 @@ func TestLifecycleExecutionDoesNotReachDistributionWhenStartAuditFails(t *testin
 	}}
 	inventoryService := NewInventoryService(store)
 	inventoryService.SetDistribution(distribution)
-	service := NewLifecycleService(store, inventoryService, distribution, rejectingLifecycleAudit{})
+	service := NewLifecycleService(store, inventoryService, distribution, rejectingLifecycleAudit{}, NewRepositoryService(store))
 	service.now = func() time.Time { return now }
 
 	run, err := service.Execute(
@@ -627,7 +651,8 @@ func TestLifecycleExecutionDoesNotReachDistributionWhenStartAuditFails(t *testin
 
 func TestLifecycleListRunsPageAddsRepositoryName(t *testing.T) {
 	repository := &registrydomain.Repository{ID: foundation.NewID(), ProjectID: foundation.NewID(), Name: "api"}
-	service := NewLifecycleService(&lifecycleExecutionStore{repository: repository}, nil, nil, nil)
+	store := &lifecycleExecutionStore{repository: repository}
+	service := NewLifecycleService(store, nil, nil, nil, NewRepositoryService(store))
 	page, err := service.ListRunsPage(context.Background(), repository.ProjectID, "api", foundation.PageRequest{Limit: 25})
 	if err != nil {
 		t.Fatal(err)

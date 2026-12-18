@@ -608,6 +608,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          description: A lifecycle configuration key could not be issued and audited
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /api/v1/service-accounts/{id}/tokens/{tokenId}:
     delete:
       tags: [Identity]
@@ -2219,7 +2225,7 @@ components:
           description: Fixed when the key is created.
         lifecycleConfig:
           type: boolean
-          description: Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Fixed when the key is created and revoked with the key.
+          description: Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key.
         expiresAt:
           type: string
           format: date-time

@@ -78,6 +78,11 @@ func run(logger *slog.Logger) error {
 	identityRepository := identitystore.New(db)
 	projectRepository := projectstore.New(db)
 	identityService := identityapp.New(identityRepository, cfg.SessionTTL)
+	identityService.SetLifecycleKeyTransaction(func(ctx context.Context, write func(context.Context, identityapp.LifecycleKeyWriter, identityapp.LifecycleKeyAuditRecorder) error) error {
+		return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return write(ctx, identitystore.New(tx), auditapp.New(auditstore.New(tx)))
+		})
+	})
 	var passwordResetMailer identityapp.PasswordResetMailer
 	if cfg.SMTP.Enabled {
 		passwordResetMailer, err = identitysmtp.New(identitysmtp.Config{
@@ -186,7 +191,7 @@ func run(logger *slog.Logger) error {
 		return project.ID, nil
 	})
 	lifecycleService := registryapp.NewLifecycleService(
-		registryRepository, inventoryService, distributionClient, auditService,
+		registryRepository, inventoryService, distributionClient, auditService, repositoryService,
 	)
 	artifactDeletionService := registryapp.NewArtifactDeletionService(
 		registryRepository, repositoryService, inventoryService, distributionClient, auditService,

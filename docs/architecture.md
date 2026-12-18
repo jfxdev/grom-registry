@@ -129,7 +129,9 @@ Service-account keys carry an access level. `registry` keys authenticate both
 `/auth/token` and `/mcp`; `metadata` keys authenticate `/mcp` only, and
 Identity refuses them for the registry token exchange regardless of project
 role. An administrator can issue a `metadata` key with the separate,
-immutable `lifecycleConfig` grant. The grant is absent on existing keys.
+immutable `lifecycleConfig` grant. The key and the issuance audit event
+commit together before Grom reveals the credential. The grant is absent on
+existing keys.
 
 The transport adapter in `backend/internal/mcp` reads projects, repositories,
 tags, inventoried artifacts and referrers, policy presets, and lifecycle and
@@ -138,7 +140,10 @@ rules. The only write replaces editable retention rules for a project Admin
 service account with the dedicated grant. The application service validates
 the combined policy set, uses the repository-wide optimistic version, and
 commits the replacement and audit event in one transaction. The write scope
-preserves tag exclusions and other policy rows. The MCP adapter uses narrow
+preserves tag exclusions and other policy rows. The policy set and version
+come from the same database snapshot. A per-repository gate in the single
+active Grom process prevents lifecycle execution from overlapping policy
+commits from either the web API or MCP. The MCP adapter uses narrow
 application interfaces and its own transfer types. Repository listings and
 simulations read stored state without reconciling Distribution. Destructive
 execution, artifact deletion, blob collection, and administration use the

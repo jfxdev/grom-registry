@@ -77,6 +77,7 @@ var (
 	errRetentionRulesRequired = errors.New("rules must be an array; use [] to clear editable rules")
 	errRetentionVersion       = errors.New("expectedVersion must match the current policyVersion; reload the retention configuration")
 	errInvalidRetentionRules  = errors.New("invalid retention rules: check enabled limits, tag globs, and the total limit of 16 repository policies")
+	errRetentionBusy          = errors.New("lifecycle execution is in progress; retry after it finishes")
 )
 
 func (t *tools) getRetentionConfig(ctx context.Context, principal foundation.PrincipalRef, input RepositoryInput) (RetentionConfig, error) {
@@ -179,6 +180,8 @@ func (t *tools) retentionError(ctx context.Context, operation string, err error)
 		return errRetentionVersion
 	case errors.Is(err, registryapp.ErrInvalidRetentionRules):
 		return errInvalidRetentionRules
+	case errors.Is(err, registryapp.ErrRepositoryPolicyBusy):
+		return errRetentionBusy
 	default:
 		return t.internal(ctx, operation, err)
 	}

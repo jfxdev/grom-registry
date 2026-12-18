@@ -54,6 +54,11 @@ func (s *RepositoryService) ReplaceRetentionRules(
 		rule.CreatedAt = now
 		rule.UpdatedAt = now
 	}
+	release, err := s.policyGate.acquire(repositoryID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	err = s.retentionPolicyTransaction(ctx, func(ctx context.Context, store registrydomain.RetentionPolicyWriter, audit AuditRecorder) error {
 		if _, err := store.ReplaceRetentionPolicies(ctx, repositoryID, expectedVersion, removed, rules, now); err != nil {
 			return err
