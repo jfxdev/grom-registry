@@ -31,7 +31,8 @@ const keys = useQuery({
 const keyDialogOpen = ref(false)
 const keyDialogTrigger = ref<globalThis.HTMLElement | null>(null)
 const name = ref('')
-const access = ref<APITokenAccess | 'lifecycle-config'>('registry')
+const access = ref<APITokenAccess>('registry')
+const lifecycleConfig = ref(false)
 const expiresAt = ref<DateValue>()
 const error = ref('')
 const revealedSecret = ref('')
@@ -49,8 +50,8 @@ onUnmounted(() => window.clearInterval(currentTimeTimer))
 const create = useMutation({
   mutationFn: () => createServiceAccountToken(props.account.id, {
     name: name.value,
-    access: access.value === 'registry' ? 'registry' : 'metadata',
-    ...(access.value === 'lifecycle-config' ? { lifecycleConfig: true } : {}),
+    access: access.value,
+    ...(lifecycleConfig.value ? { lifecycleConfig: true } : {}),
     expiresAt: expiresAt.value ? new Date(expiresAt.value.year, expiresAt.value.month - 1, expiresAt.value.day, 23, 59, 59, 999).toISOString() : null,
   }),
   onSuccess: async (created) => {
@@ -72,6 +73,7 @@ function closeKeyDialog() {
   keyDialogOpen.value = false
   name.value = ''
   access.value = 'registry'
+  lifecycleConfig.value = false
   expiresAt.value = undefined
   error.value = ''
 }
@@ -111,7 +113,7 @@ function closeSecret() {
     <div class="keys-header">
       <div>
         <h3 class="text-sm font-semibold">Access keys</h3>
-        <p class="mt-1 text-xs text-muted-foreground">Use <strong>{{ account.username }}</strong> and a Registry key to sign in with Docker, ORAS, Helm or other OCI clients. Metadata-only and Lifecycle configuration keys are MCP bearer credentials.</p>
+        <p class="mt-1 text-xs text-muted-foreground">Use <strong>{{ account.username }}</strong> and a Registry key to sign in with Docker, ORAS, Helm or other OCI clients. Every key is also an MCP bearer credential; Metadata-only keys work only there. The Lifecycle configuration grant adds retention configuration over MCP to either kind.</p>
       </div>
       <Button size="sm" :disabled="!canCreateKey" @click="openKeyDialog($event)"><Plus :size="15" /> New key</Button>
     </div>
@@ -148,8 +150,8 @@ function closeSecret() {
           <p class="mt-1 font-mono text-xs text-muted-foreground">grm_{{ token.publicId }}_••••••••</p>
         </div>
         <div class="key-meta">
-          <Badge v-if="token.lifecycleConfig">Lifecycle configuration</Badge>
-          <Badge v-else-if="token.access === 'metadata'">Metadata only</Badge>
+          <Badge>{{ token.access === 'metadata' ? 'Metadata only' : 'Registry' }}</Badge>
+          <Badge v-if="token.lifecycleConfig">+ Lifecycle configuration</Badge>
           <Badge :tone="token.revokedAt || (token.expiresAt && new Date(token.expiresAt).getTime() <= currentTime) ? undefined : 'success'">
             {{ token.revokedAt ? 'Revoked' : token.expiresAt && new Date(token.expiresAt).getTime() <= currentTime ? 'Expired' : 'Active' }}
           </Badge>
@@ -211,11 +213,12 @@ function closeSecret() {
               <span class="block text-xs text-muted-foreground">Read projects, tags and digests over MCP. The registry refuses this key, so it can never pull or push.</span>
             </span>
           </label>
+          <span class="key-access-addon text-xs text-muted-foreground">Optional grant</span>
           <label class="key-access-option">
-            <input v-model="access" type="radio" name="key-access" value="lifecycle-config" />
+            <input v-model="lifecycleConfig" type="checkbox" name="key-lifecycle-config" />
             <span>
               <span class="text-sm font-medium">Lifecycle configuration</span>
-              <span class="block text-xs text-muted-foreground">Read metadata and configure retention over MCP in projects where the account is an Admin.</span>
+              <span class="block text-xs text-muted-foreground">Also configure retention over MCP in projects where the account is an Admin. Combines with Registry or Metadata only and never changes registry permissions.</span>
             </span>
           </label>
           <span class="text-xs text-muted-foreground">Access cannot be changed after the key is created.</span>
@@ -287,6 +290,10 @@ function closeSecret() {
 
 .key-access-option:has(input:checked) {
   border-color: var(--accent);
+}
+
+.key-access-addon {
+  margin-top: .25rem;
 }
 
 .key-access-option input {

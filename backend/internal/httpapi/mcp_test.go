@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	registryapp "github.com/jfxdev/grom/backend/internal/registry/application"
 	registrydomain "github.com/jfxdev/grom/backend/internal/registry/domain"
 	registrystore "github.com/jfxdev/grom/backend/internal/registry/infrastructure/persistence/bun"
+	"github.com/jfxdev/grom/backend/internal/registry/infrastructure/signing"
 )
 
 const (
@@ -303,6 +305,28 @@ func connectMCPWithKey(t *testing.T, stack *mcpTestStack, key string) *mcpsdk.Cl
 	return session
 }
 
+func issueMCPTestAccessKey(t *testing.T, stack *mcpTestStack, input string, wantStatus int) identityapp.CreatedToken {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "https://grom.example/api/v1/service-accounts/"+stack.accountID.String()+"/tokens", strings.NewReader(input))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "https://grom.example")
+	request.AddCookie(&http.Cookie{Name: constants.SessionCookieName, Value: stack.adminSession})
+	response := httptest.NewRecorder()
+	stack.server.Handler().ServeHTTP(response, request)
+	if response.Code != wantStatus {
+		t.Fatalf("issue access key: got %d, want %d", response.Code, wantStatus)
+	}
+	var key identityapp.CreatedToken
+	if wantStatus == http.StatusCreated {
+		if err := json.Unmarshal(response.Body.Bytes(), &key); err != nil {
+			t.Fatal(err)
+		}
+	} else if strings.Contains(response.Body.String(), "\"secret\"") || strings.Contains(response.Body.String(), "reject test audit") {
+		t.Fatal("failed issuance exposed a secret or an internal error")
+	}
+	return key
+}
+
 func TestMCPRetentionConfigurationRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	stack := newMCPTestStack(t, 20)
@@ -312,26 +336,9 @@ func TestMCPRetentionConfigurationRoundTrip(t *testing.T) {
 	}
 	issue := func(input string, wantStatus int) identityapp.CreatedToken {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodPost, "https://grom.example/api/v1/service-accounts/"+stack.accountID.String()+"/tokens", strings.NewReader(input))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Origin", "https://grom.example")
-		request.AddCookie(&http.Cookie{Name: constants.SessionCookieName, Value: stack.adminSession})
-		response := httptest.NewRecorder()
-		stack.server.Handler().ServeHTTP(response, request)
-		if response.Code != wantStatus {
-			t.Fatalf("issue access key: got %d, want %d", response.Code, wantStatus)
-		}
-		var key identityapp.CreatedToken
-		if wantStatus == http.StatusCreated {
-			if err := json.Unmarshal(response.Body.Bytes(), &key); err != nil {
-				t.Fatal(err)
-			}
-		} else if strings.Contains(response.Body.String(), "\"secret\"") || strings.Contains(response.Body.String(), "reject test audit") {
-			t.Fatal("failed issuance exposed a secret or an internal error")
-		}
-		return key
+		return issueMCPTestAccessKey(t, stack, input, wantStatus)
 	}
-	issue(`{"name":"invalid","access":"registry","lifecycleConfig":true}`, http.StatusBadRequest)
+	issue(`{"name":"invalid","access":"push","lifecycleConfig":true}`, http.StatusBadRequest)
 	issue(`{"name":"invalid","access":"metadata","lifecycleConfiguration":true}`, http.StatusBadRequest)
 	if _, err := stack.db.ExecContext(ctx, `CREATE TRIGGER reject_issuance_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'reject test audit'); END`); err != nil {
 		t.Fatal(err)
@@ -565,6 +572,169 @@ func TestMCPRetentionConfigurationRoundTrip(t *testing.T) {
 			t.Fatalf("inactive grant returned HTTP %d", response.Code)
 		}
 	}
+}
+
+// A registry key may also carry the lifecycle configuration grant. It must
+// keep exactly its registry permissions and add only retention saves for
+// projects where the account is currently an Admin.
+func TestMCPRegistryKeyWithLifecycleConfigurationGrant(t *testing.T) {
+	ctx := context.Background()
+	stack := newMCPTestStack(t, 20)
+	signer, err := signing.LoadOrCreate(filepath.Join(t.TempDir(), "key.pem"), filepath.Join(t.TempDir(), "cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := registryapp.NewTokenService(stack.projects, stack.registry, signer, time.Minute)
+	stack.server.registryTokens = tokens
+	account := foundation.PrincipalRef{Kind: constants.PrincipalServiceAccount, ID: stack.accountID}
+	setRole := func(role string) {
+		t.Helper()
+		if err := stack.projects.SetMembership(ctx, stack.adminRef, true, "alpha", account, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRole(constants.RoleAdmin)
+
+	key := issueMCPTestAccessKey(t, stack, `{"name":"pipeline","access":"registry","lifecycleConfig":true}`, http.StatusCreated)
+	if key.Token.Access != constants.APITokenAccessRegistry || !key.Token.LifecycleConfig {
+		t.Fatalf("issued key = %#v", key.Token)
+	}
+	events, err := auditstore.New(stack.db).List(ctx, auditdomain.Filter{Action: constants.AuditAccessKeyCreated}, foundation.PageRequest{Limit: 10})
+	if err != nil || len(events.Items) != 1 {
+		t.Fatalf("expected one persisted grant issuance event, got %d: %v", len(events.Items), err)
+	}
+	if issuance := events.Items[0]; issuance.ActorID != stack.adminRef.ID || issuance.ResourceID != stack.accountID ||
+		!strings.Contains(string(issuance.Metadata), key.Token.ID.String()) ||
+		!strings.Contains(string(issuance.Metadata), `"access":"registry"`) ||
+		!strings.Contains(string(issuance.Metadata), `"lifecycleConfig":true`) || strings.Contains(string(issuance.Metadata), key.Secret) {
+		t.Fatalf("grant issuance audit = %s", issuance.Metadata)
+	}
+
+	exchange := func(secret string) (int, string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "https://grom.example/auth/token?service=grom-registry&scope=repository:alpha/api:pull,push,delete", nil)
+		request.RemoteAddr = "192.0.2.30:4000"
+		request.SetBasicAuth("agent", secret)
+		response := httptest.NewRecorder()
+		stack.server.Handler().ServeHTTP(response, request)
+		var body struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &body)
+		return response.Code, body.Token
+	}
+	wantRegistryAccess := func(secret string, push bool) {
+		t.Helper()
+		status, raw := exchange(secret)
+		if status != http.StatusOK {
+			t.Fatalf("token exchange returned HTTP %d", status)
+		}
+		if !tokens.HasAccess(raw, "alpha/api", constants.RegistryActionPull) ||
+			tokens.HasAccess(raw, "alpha/api", constants.RegistryActionPush) != push ||
+			tokens.HasAccess(raw, "alpha/api", constants.RegistryActionDelete) {
+			t.Fatalf("registry access does not match the account role (push=%t)", push)
+		}
+	}
+	wantRegistryAccess(key.Secret, true)
+
+	base := mcp.RepositoryInput{Project: "alpha", Repository: "api"}
+	days := 3
+	rules := []mcp.RetentionRule{{Enabled: true, TagPatterns: []string{"v*"}, ExpireAfterDays: &days}}
+	call := func(session *mcpsdk.ClientSession, tool string, args any) *mcpsdk.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	read := func(session *mcpsdk.ClientSession, tool string, args any, output any) {
+		t.Helper()
+		result := call(session, tool, args)
+		if result.IsError {
+			t.Fatalf("%s: %#v", tool, result.Content)
+		}
+		raw, _ := json.Marshal(result.StructuredContent)
+		if err := json.Unmarshal(raw, output); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantToolError := func(session *mcpsdk.ClientSession, tool string, args any, message string) {
+		t.Helper()
+		result := call(session, tool, args)
+		if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].(*mcpsdk.TextContent).Text, message) {
+			t.Fatalf("%s: expected %q, got %#v", tool, message, result.Content)
+		}
+	}
+
+	session := connectMCPWithKey(t, stack, key.Secret)
+	var config mcp.RetentionConfig
+	read(session, "get_retention_config", base, &config)
+	if !config.CanSave {
+		t.Fatal("a registry key with the grant cannot save as project Admin")
+	}
+	version := config.PolicyVersion
+	var simulation mcp.RetentionSimulation
+	read(session, "simulate_retention", mcp.SimulateRetentionInput{RepositoryInput: base, ExpectedVersion: &version, Rules: &rules}, &simulation)
+	read(session, "replace_retention_config", mcp.ReplaceRetentionInput{RepositoryInput: base, ExpectedVersion: version, Rules: rules}, &config)
+	if config.PolicyVersion != version+1 || len(config.Rules) != 1 {
+		t.Fatalf("saved config = %#v", config)
+	}
+	audits, err := auditstore.New(stack.db).List(ctx, auditdomain.Filter{Action: constants.AuditRepositoryPoliciesUpdated}, foundation.PageRequest{Limit: 10})
+	if err != nil || len(audits.Items) != 1 || audits.Items[0].ActorID != account.ID ||
+		!strings.Contains(string(audits.Items[0].Metadata), key.Token.ID.String()) {
+		t.Fatalf("retention save audit = %#v, %v", audits.Items, err)
+	}
+	clear := mcp.ReplaceRetentionInput{RepositoryInput: base, ExpectedVersion: config.PolicyVersion, Rules: []mcp.RetentionRule{}}
+
+	// The account's ungranted registry key keeps full registry access but
+	// cannot save, although the account is a project Admin.
+	plain := connectMCPWithKey(t, stack, stack.readerKey)
+	read(plain, "get_retention_config", base, &config)
+	if config.CanSave {
+		t.Fatal("a registry key without the grant can save")
+	}
+	wantToolError(plain, "replace_retention_config", clear, "lifecycle configuration grant is required")
+	wantRegistryAccess(stack.readerKey, true)
+
+	// Without Admin membership the grant saves nothing, and it never widens
+	// registry access beyond the account's role.
+	setRole(constants.RoleWriter)
+	wantToolError(session, "replace_retention_config", clear, "project not found")
+	wantToolError(session, "simulate_retention", mcp.SimulateRetentionInput{RepositoryInput: base}, "project not found")
+	wantRegistryAccess(key.Secret, true)
+	setRole(constants.RoleReader)
+	wantToolError(session, "replace_retention_config", clear, "project not found")
+	wantRegistryAccess(key.Secret, false)
+
+	if err := stack.identity.RevokeServiceAccountAPIToken(ctx, stack.accountID, key.Token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := exchange(key.Secret); status != http.StatusUnauthorized {
+		t.Fatalf("revoked key token exchange returned HTTP %d", status)
+	}
+	response := httptest.NewRecorder()
+	stack.server.Handler().ServeHTTP(response, mcpRequest(mcpInitialize, map[string]string{"Authorization": "Bearer " + key.Secret}))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked key at /mcp returned HTTP %d", response.Code)
+	}
+	setRole(constants.RoleAdmin)
+	stored, err := stack.registry.Find(ctx, mustFindProject(t, stack, "alpha"), "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if editable, _ := registryapp.RetentionRules(stored.Policies); len(editable) != 1 {
+		t.Fatalf("revoked or demoted keys changed retention rules: %#v", editable)
+	}
+}
+
+func mustFindProject(t *testing.T, stack *mcpTestStack, slug string) foundation.ID {
+	t.Helper()
+	project, err := stack.projects.Find(context.Background(), slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project.ID
 }
 
 func TestMCPEndToEndWithAServiceAccountKey(t *testing.T) {

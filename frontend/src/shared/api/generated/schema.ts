@@ -1092,7 +1092,7 @@ export interface components {
             serviceAccountId: string;
             name: string;
             access: components["schemas"]["APITokenAccess"];
-            /** @description Dedicated MCP retention configuration grant. Absent means false. */
+            /** @description Dedicated MCP retention configuration grant, combinable with registry or metadata access. Absent means false. */
             lifecycleConfig?: boolean;
             /** Format: date-time */
             createdAt: string;
@@ -1110,7 +1110,7 @@ export interface components {
              * @default registry
              */
             access: components["schemas"]["APITokenAccess"];
-            /** @description Absent means false. Requires metadata access. Grants MCP retention configuration to current project Admins. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key. */
+            /** @description Absent means false. Combines with either registry or metadata access and adds only MCP retention configuration for current project Admins; it never changes the key's registry permissions. Issuance is atomic with the administrator's audit event. The grant is fixed at creation and revoked with the key. */
             lifecycleConfig?: boolean;
             /** Format: date-time */
             expiresAt?: string | null;

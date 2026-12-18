@@ -395,8 +395,10 @@ func (s *Service) CreateServiceAccountAPIToken(ctx context.Context, serviceAccou
 }
 
 type AccessKeyOptions struct {
-	Access          string
-	ExpiresAt       *time.Time
+	Access    string
+	ExpiresAt *time.Time
+	// LifecycleConfig adds MCP retention configuration to a registry or
+	// metadata key. It never changes what Access allows at the registry.
 	LifecycleConfig bool
 	Issuer          foundation.PrincipalRef
 }
@@ -409,9 +411,6 @@ func (s *Service) IssueServiceAccountAPIToken(ctx context.Context, serviceAccoun
 	case constants.APITokenAccessRegistry, constants.APITokenAccessMetadata:
 	default:
 		return nil, ErrInvalidAccessKeyAccess
-	}
-	if options.LifecycleConfig && access != constants.APITokenAccessMetadata {
-		return nil, fmt.Errorf("the lifecycle configuration grant requires metadata access")
 	}
 	if _, err := s.repository.FindServiceAccountByID(ctx, serviceAccountID); err != nil {
 		return nil, err
@@ -586,7 +585,7 @@ func (s *Service) verifyAPIToken(ctx context.Context, rawToken string) (apiToken
 			return apiTokenOwner{}, ErrUnauthenticated
 		}
 		return apiTokenOwner{tokenID: token.ID, principal: principal, username: account.Username, access: token.Access,
-			lifecycleConfig: token.Access == constants.APITokenAccessMetadata && token.LifecycleConfig}, nil
+			lifecycleConfig: token.LifecycleConfig}, nil
 	case constants.PrincipalUser:
 		user, err := s.repository.FindUserByID(ctx, principal.ID)
 		if err != nil || !user.SystemViewer {

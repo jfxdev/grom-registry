@@ -128,8 +128,9 @@ kept.
 Service-account keys carry an access level. `registry` keys authenticate both
 `/auth/token` and `/mcp`; `metadata` keys authenticate `/mcp` only, and
 Identity refuses them for the registry token exchange regardless of project
-role. An administrator can issue a `metadata` key with the separate,
-immutable `lifecycleConfig` grant. The key and the issuance audit event
+role. An administrator can issue a `registry` or `metadata` key with the
+separate, immutable `lifecycleConfig` grant, which never changes the key's
+registry access. The key and the issuance audit event
 commit together before Grom reveals the credential. The grant is absent on
 existing keys.
 
