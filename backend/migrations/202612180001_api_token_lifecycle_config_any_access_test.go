@@ -74,3 +74,35 @@ func TestAllowAPITokenLifecycleConfigWithRegistryAccess(t *testing.T) {
 		check(t, db, "CREATE TEMP TABLE")
 	})
 }
+
+func TestAllowAPITokenLifecycleConfigWithRegistryAccessFailsAtomically(t *testing.T) {
+	ctx := context.Background()
+	db := openSQLiteMigrationTestDB(t)
+	db.SetMaxOpenConns(1)
+	if err := allowAPITokenLifecycleConfigWithRegistryAccess(ctx, db); err == nil {
+		t.Fatal("expected a missing api_tokens table to fail the migration")
+	}
+	if _, err := db.ExecContext(ctx, "CREATE TABLE api_tokens (id TEXT PRIMARY KEY, access TEXT, principal_kind TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureAPITokenLifecycleConfigColumn(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	// An index on the grant prevents SQLite from dropping the column, so the
+	// rebuild fails part-way and must leave the original schema untouched.
+	if _, err := db.ExecContext(ctx, "CREATE INDEX api_tokens_grant_test ON api_tokens (lifecycle_config)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := allowAPITokenLifecycleConfigWithRegistryAccess(ctx, db); err == nil {
+		t.Fatal("expected the column rebuild to fail")
+	}
+	if exists, err := tableColumnExists(ctx, db, "api_tokens", "lifecycle_config_grant"); err != nil || exists {
+		t.Fatalf("failed rebuild left the temporary column: %v, %v", exists, err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO api_tokens VALUES ('registry', 'registry', 'service_account', TRUE)"); err == nil {
+		t.Fatal("failed rebuild relaxed the original constraint")
+	}
+	if err := preventAPITokenLifecycleConfigAccessRollback(ctx, db); err == nil {
+		t.Fatal("expected the migration rollback to be refused")
+	}
+}
