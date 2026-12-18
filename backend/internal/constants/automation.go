@@ -23,6 +23,13 @@ const (
 	// AutomationTickInterval is how often the background scheduler checks
 	// whether a maintenance window has due work.
 	AutomationTickInterval = time.Minute
+	// AutomationDrainTimeout bounds how long a scheduled collection waits for
+	// in-flight requests before it gives up and lets traffic resume.
+	AutomationDrainTimeout = 2 * time.Minute
+	// AutomationDrainRetryDelay is how long a scheduled collection waits
+	// after a drain timeout or a maintenance conflict before it tries again,
+	// so a long upload is not repeatedly blocked for most of the window.
+	AutomationDrainRetryDelay = 10 * time.Minute
 
 	AutomationJobGarbageCollection = "garbage_collection"
 	AutomationJobRetentionPrefix   = "retention:"

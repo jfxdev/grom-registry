@@ -16,6 +16,11 @@ import (
 // global maintenance.
 var ErrMaintenanceActive = maintenance.ErrActive
 
+// ErrCollectionNotRecorded reports that the collection itself completed but
+// its completion could not be stored or audited. The returned run describes
+// the completed collection; callers must not report it as failed.
+var ErrCollectionNotRecorded = errors.New("garbage collection completed but was not fully recorded")
+
 // Collector is the private registry maintenance agent.
 type Collector interface {
 	Collect(ctx context.Context) (registrymaintenance.GarbageCollection, error)
@@ -52,8 +57,10 @@ func NewGarbageCollector(store *Store, collector Collector, gate MaintenanceGate
 // Run collects unreferenced blobs. It returns ErrMaintenanceActive without a
 // recorded run when another maintenance operation is active. A positive
 // drainTimeout bounds only the wait for in-flight requests to finish, never
-// the collection itself. A returned run with a non-nil error has been
-// recorded as failed.
+// the collection itself. When the collection fails, the returned run has been
+// recorded as failed. When the collection succeeds but its completion cannot
+// be stored or audited, Run returns the completed run with an error wrapping
+// ErrCollectionNotRecorded.
 func (g *GarbageCollector) Run(ctx context.Context, trigger string, actor foundation.PrincipalRef, drainTimeout time.Duration) (*GarbageCollectionRun, error) {
 	drainCtx := ctx
 	if drainTimeout > 0 {
@@ -97,14 +104,18 @@ func (g *GarbageCollector) Run(ctx context.Context, trigger string, actor founda
 	run.BytesBefore, run.BytesAfter, run.ReclaimedBytes = &result.BytesBefore, &result.BytesAfter, &result.ReclaimedBytes
 	duration := max(completedAt.Sub(run.StartedAt).Milliseconds(), 0)
 	run.DurationMs = &duration
+	var recordErr error
 	if err := g.store.completeGarbageCollection(context.WithoutCancel(ctx), run); err != nil {
-		return run, err
+		recordErr = err
 	}
-	if err := g.record(ctx, actor, constants.AuditGarbageCollectionCompleted, runID, map[string]any{
+	if err := g.record(context.WithoutCancel(ctx), actor, constants.AuditGarbageCollectionCompleted, runID, map[string]any{
 		"startedAt": run.StartedAt, "completedAt": completedAt, "reclaimedBytes": result.ReclaimedBytes,
 		"durationMs": duration, "trigger": trigger,
 	}); err != nil {
-		return run, err
+		recordErr = errors.Join(recordErr, err)
+	}
+	if recordErr != nil {
+		return run, errors.Join(ErrCollectionNotRecorded, recordErr)
 	}
 	return run, nil
 }

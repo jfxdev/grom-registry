@@ -17,9 +17,10 @@ type RetentionWriter interface {
 	ReplaceRetentionRules(context.Context, foundation.ID, foundation.ID, int, []registrydomain.Policy, *registrydomain.RetentionSchedule, foundation.PrincipalRef, foundation.ID) (*registrydomain.Repository, error)
 }
 
-// RetentionScheduleInfo describes the installation-wide background scheduler.
+// RetentionScheduleInfo describes the installation-wide background scheduler
+// and, for one repository, the next window in which it is still due.
 type RetentionScheduleInfo interface {
-	RetentionScheduleInfo(now time.Time) (enabled bool, installationLimit int, nextRunAt *time.Time)
+	RetentionScheduleInfo(ctx context.Context, repositoryID foundation.ID, repositoryEnabled bool) (enabled bool, installationLimit int, nextRunAt *time.Time, err error)
 }
 
 type RetentionSimulator interface {
@@ -110,7 +111,7 @@ func (t *tools) getRetentionConfig(ctx context.Context, principal foundation.Pri
 	if err != nil {
 		return RetentionConfig{}, err
 	}
-	return t.retentionConfigDTO(target, t.RetentionWriter != nil && lifecycleConfigKeyID(ctx) != ""), nil
+	return t.retentionConfigDTO(ctx, target, t.RetentionWriter != nil && lifecycleConfigKeyID(ctx) != "")
 }
 
 func (t *tools) replaceRetentionConfig(ctx context.Context, principal foundation.PrincipalRef, input ReplaceRetentionInput) (RetentionConfig, error) {
@@ -139,7 +140,7 @@ func (t *tools) replaceRetentionConfig(ctx context.Context, principal foundation
 	if err != nil {
 		return RetentionConfig{}, t.retentionError(ctx, "replace retention rules", err)
 	}
-	return t.retentionConfigDTO(saved, true), nil
+	return t.retentionConfigDTO(ctx, saved, true)
 }
 
 // proposedSchedule converts a tool argument, keeping the current deletion
@@ -161,15 +162,18 @@ func proposedSchedule(current registrydomain.RetentionSchedule, input *Retention
 	return &schedule, nil
 }
 
-func (t *tools) retentionScheduleDTO(schedule registrydomain.RetentionSchedule) RetentionSchedule {
+func (t *tools) retentionScheduleDTO(ctx context.Context, repositoryID foundation.ID, schedule registrydomain.RetentionSchedule) (RetentionSchedule, error) {
 	output := RetentionSchedule{
 		Enabled: schedule.Enabled, MaxDeletionsPerRun: schedule.MaxDeletionsPerRun,
 		EffectiveMaxDeletionsPerRun: schedule.MaxDeletionsPerRun,
 	}
 	if t.RetentionSchedule == nil {
-		return output
+		return output, nil
 	}
-	enabled, limit, next := t.RetentionSchedule.RetentionScheduleInfo(time.Now().UTC())
+	enabled, limit, next, err := t.RetentionSchedule.RetentionScheduleInfo(ctx, repositoryID, schedule.Enabled)
+	if err != nil {
+		return RetentionSchedule{}, t.internal(ctx, "read retention schedule", err)
+	}
 	output.InstallationEnabled = enabled
 	if limit > 0 && limit < output.EffectiveMaxDeletionsPerRun {
 		output.EffectiveMaxDeletionsPerRun = limit
@@ -177,7 +181,7 @@ func (t *tools) retentionScheduleDTO(schedule registrydomain.RetentionSchedule) 
 	if enabled && schedule.Enabled {
 		output.NextRunAt = next
 	}
-	return output
+	return output, nil
 }
 
 func (t *tools) simulateRetention(ctx context.Context, principal foundation.PrincipalRef, input SimulateRetentionInput) (RetentionSimulation, error) {
@@ -218,7 +222,10 @@ func (t *tools) simulateRetention(ctx context.Context, principal foundation.Prin
 	}
 	start := sort.Search(len(result.Items), func(i int) bool { return result.Items[i].Digest > input.AfterDigest })
 	end := min(start+page.Limit, len(result.Items))
-	scheduleDTO := t.retentionScheduleDTO(*schedule)
+	scheduleDTO, err := t.retentionScheduleDTO(ctx, target.ID, *schedule)
+	if err != nil {
+		return RetentionSimulation{}, err
+	}
 	output := RetentionSimulation{
 		PolicyVersion: result.PolicyVersion, EvaluatorVersion: result.EvaluatorVersion, EvaluatedAt: result.InventoryAt,
 		EligibleCount: result.EligibleCount, RetainedCount: result.RetainedCount, BlockedCount: result.BlockedCount,
@@ -267,11 +274,15 @@ func (t *tools) retentionError(ctx context.Context, operation string, err error)
 	}
 }
 
-func (t *tools) retentionConfigDTO(target *registrydomain.Repository, canSave bool) RetentionConfig {
+func (t *tools) retentionConfigDTO(ctx context.Context, target *registrydomain.Repository, canSave bool) (RetentionConfig, error) {
+	schedule, err := t.retentionScheduleDTO(ctx, target.ID, target.RetentionSchedule)
+	if err != nil {
+		return RetentionConfig{}, err
+	}
 	editable, fixed := registryapp.RetentionRules(target.Policies)
 	return RetentionConfig{PolicyVersion: target.PolicyVersion, CanSave: canSave,
 		Rules: mapItems(editable, retentionRuleDTO), FixedRules: mapItems(fixed, retentionRuleDTO),
-		Schedule: t.retentionScheduleDTO(target.RetentionSchedule)}
+		Schedule: schedule}, nil
 }
 
 func retentionRuleDTO(policy registrydomain.Policy) RetentionRule {

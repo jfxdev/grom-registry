@@ -469,6 +469,12 @@ func (s *Server) runGarbageCollection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusServiceUnavailable, "maintenance_active", "Another maintenance operation is active")
 		return
 	}
+	if errors.Is(err, automation.ErrCollectionNotRecorded) {
+		// Blobs were reclaimed; report the collection rather than a failure.
+		s.logger.Error("garbage collection completed but was not fully recorded", "error", err, "run_id", run.ID,
+			"request_id", middleware.GetReqID(r.Context()))
+		err = nil
+	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -1747,7 +1753,7 @@ func (s *Server) replaceRepositoryPolicies(w http.ResponseWriter, r *http.Reques
 		}
 		schedule = &registrydomain.RetentionSchedule{Enabled: *input.RetentionSchedule.Enabled}
 		if input.RetentionSchedule.MaxDeletionsPerRun != nil {
-			if *input.RetentionSchedule.MaxDeletionsPerRun < 1 {
+			if limit := *input.RetentionSchedule.MaxDeletionsPerRun; limit < 1 || limit > constants.MaxRetentionScheduleDeletions {
 				writeError(w, r, http.StatusBadRequest, "invalid_request", "retentionSchedule.maxDeletionsPerRun must be between 1 and 1000")
 				return
 			}

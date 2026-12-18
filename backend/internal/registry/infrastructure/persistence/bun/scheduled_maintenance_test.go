@@ -2,6 +2,7 @@ package bunstore
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -45,6 +46,14 @@ func TestScheduledMaintenanceQueries(t *testing.T) {
 		runID := foundation.NewID()
 		if err := store.AcquireLifecycleLock(ctx, repositoryID, runID, now); err != nil {
 			t.Fatal(err)
+		}
+		if err := store.AcquireLifecycleLock(ctx, repositoryID, foundation.NewID(), now); !errors.Is(err, registrydomain.ErrLifecycleRunActive) {
+			t.Fatalf("second lock = %v", err)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := store.AcquireLifecycleLock(cancelled, repositoryID, foundation.NewID(), now); err == nil || errors.Is(err, registrydomain.ErrLifecycleRunActive) {
+			t.Fatalf("a database failure was reported as contention: %v", err)
 		}
 		if active, err := store.LifecycleLockActive(ctx, now.Add(-time.Minute)); err != nil || !active {
 			t.Fatalf("held lock = %v, %v", active, err)

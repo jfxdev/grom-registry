@@ -180,6 +180,8 @@ const retentionAutomation = useQuery({
   queryKey: computed(() => projectKeys.retentionAutomation(slug.value, selectedRepository.value?.id ?? '')),
   queryFn: () => getRetentionAutomation(slug.value, selectedRepository.value!.id),
   enabled: computed(() => canManage.value && selectedRepository.value !== null),
+  // Unattended runs change this status while the page stays open.
+  refetchInterval: 60_000,
 })
 const inventory = useQuery({
   queryKey: computed(() => [...registryKeys.inventory(slug.value, selectedRepository.value?.name ?? ''), tagSearchQuery.value.trim(), inventoryPagination.cursor.value]),

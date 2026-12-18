@@ -384,13 +384,26 @@ func TestSchedulerStatusAndInterruptedRuns(t *testing.T) {
 	if status, err = scheduler.RetentionStatus(ctx, repository, false); err != nil || !status.Enabled || status.NextRunAt != nil {
 		t.Fatalf("opted-out retention status = %+v, %v", status, err)
 	}
-	enabled, limit, next := scheduler.RetentionScheduleInfo(windowStart.Add(time.Minute))
-	if !enabled || limit != constants.DefaultScheduledRetentionMaxDeletions || next == nil || !next.Equal(windowStart) {
-		t.Fatalf("schedule info = %v, %d, %v", enabled, limit, next)
+	enabled, limit, next, err := scheduler.RetentionScheduleInfo(ctx, repository, true)
+	if err != nil || !enabled || limit != constants.DefaultScheduledRetentionMaxDeletions || next == nil || !next.Equal(windowStart) {
+		t.Fatalf("schedule info = %v, %d, %v, %v", enabled, limit, next, err)
 	}
-	if enabled, _, next = scheduler.RetentionScheduleInfo(windowStart.Add(3 * time.Hour)); !enabled || !next.Equal(windowStart.Add(24*time.Hour)) {
-		t.Fatalf("schedule info after window = %v, %v", enabled, next)
+	if enabled, _, next, err = scheduler.RetentionScheduleInfo(ctx, repository, false); err != nil || !enabled || next != nil {
+		t.Fatalf("opted-out schedule info = %v, %v, %v", enabled, next, err)
 	}
+	// Once this repository ran in the current window, the next run is the
+	// following window, matching the web status.
+	if claimed, _, err := store.Claim(ctx, RetentionJobKey(repository), windowStart, windowStart); err != nil || !claimed {
+		t.Fatalf("claim retention = %v, %v", claimed, err)
+	}
+	if _, _, next, err = scheduler.RetentionScheduleInfo(ctx, repository, true); err != nil || next == nil || !next.Equal(windowStart.Add(24*time.Hour)) {
+		t.Fatalf("schedule info after this window ran = %v, %v", next, err)
+	}
+	scheduler.now = func() time.Time { return windowStart.Add(3 * time.Hour) }
+	if _, _, next, err = scheduler.RetentionScheduleInfo(ctx, foundation.NewID(), true); err != nil || !next.Equal(windowStart.Add(24*time.Hour)) {
+		t.Fatalf("schedule info after window = %v, %v", next, err)
+	}
+	scheduler.now = func() time.Time { return windowStart.Add(time.Minute) }
 
 	// A claimed window is no longer the next run; the next window is.
 	if claimed, _, err := store.Claim(ctx, constants.AutomationJobGarbageCollection, windowStart, windowStart); err != nil || !claimed {
@@ -420,8 +433,8 @@ func TestSchedulerStatusAndInterruptedRuns(t *testing.T) {
 	}
 
 	disabled := NewScheduler(Options{Window: testWindow(), RetentionLimit: 3}, store, &fakeJobs{}, nil, gate)
-	if enabled, limit, next := disabled.RetentionScheduleInfo(windowStart); enabled || limit != 3 || next != nil || disabled.Enabled() {
-		t.Fatalf("disabled schedule info = %v, %d, %v", enabled, limit, next)
+	if enabled, limit, next, err := disabled.RetentionScheduleInfo(ctx, repository, true); err != nil || enabled || limit != 3 || next != nil || disabled.Enabled() {
+		t.Fatalf("disabled schedule info = %v, %d, %v, %v", enabled, limit, next, err)
 	}
 	if status, err := disabled.GarbageCollectionStatus(ctx); err != nil || status.Enabled || status.NextRunAt != nil {
 		t.Fatalf("disabled collection status = %+v, %v", status, err)
@@ -445,4 +458,65 @@ func TestSchedulerRunStopsWithItsContext(t *testing.T) {
 	}
 	// A disabled scheduler returns immediately.
 	NewScheduler(Options{Window: testWindow()}, store, &fakeJobs{}, nil, gate).Run(context.Background())
+}
+
+// drainingGate never drains in time, as when a long upload is in flight.
+type drainingGate struct{ begins int }
+
+func (g *drainingGate) Begin(context.Context) (func(), error) {
+	g.begins++
+	return nil, context.DeadlineExceeded
+}
+func (*drainingGate) Enter() (func(), bool) { return func() {}, true }
+func (*drainingGate) Active() bool          { return false }
+
+func TestSchedulerBacksOffAfterADrainTimeout(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openStore(t)
+	gate := &drainingGate{}
+	collector := &fakeCollector{}
+	scheduler := NewScheduler(Options{Window: testWindow(), GCEnabled: true}, store, &fakeJobs{},
+		NewGarbageCollector(store, collector, gate, nil), gate)
+
+	scheduler.Tick(ctx, windowStart.Add(time.Minute))
+	state := jobState(t, store, constants.AutomationJobGarbageCollection)
+	if gate.begins != 1 || state.WindowAt != nil || state.Status != constants.AutomationStatusWaiting ||
+		state.Message != "In-flight registry requests did not finish in time; retrying later in this window." {
+		t.Fatalf("drain timeout = %+v after %d attempts", state, gate.begins)
+	}
+	// Traffic is not paused again on every tick while the upload continues.
+	for minute := 2; minute <= 10; minute++ {
+		scheduler.Tick(ctx, windowStart.Add(time.Duration(minute)*time.Minute))
+	}
+	if gate.begins != 1 {
+		t.Fatalf("collection retried without backoff: %d attempts", gate.begins)
+	}
+	scheduler.Tick(ctx, windowStart.Add(time.Minute+constants.AutomationDrainRetryDelay))
+	if gate.begins != 2 || collector.calls != 0 {
+		t.Fatalf("collection did not retry after the delay: %d attempts", gate.begins)
+	}
+}
+
+func TestCompletedCollectionIsNotReportedAsFailedWhenItsAuditFails(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openStore(t)
+	gate := maintenance.New()
+	collector := &fakeCollector{}
+	garbageCollector := NewGarbageCollector(store, collector, gate, &fakeAudit{failOn: constants.AuditGarbageCollectionCompleted})
+
+	run, err := garbageCollector.Run(ctx, constants.AutomationTriggerManual, foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}, 0)
+	if !errors.Is(err, ErrCollectionNotRecorded) || run == nil || run.Status != constants.GarbageCollectionCompleted {
+		t.Fatalf("unaudited completion = %+v, %v", run, err)
+	}
+	if last, err := store.LastCompletedGarbageCollection(ctx); err != nil || last == nil || last.ID != run.ID {
+		t.Fatalf("completed run not stored: %+v, %v", last, err)
+	}
+
+	scheduler := NewScheduler(Options{Window: testWindow(), GCEnabled: true}, store, &fakeJobs{}, garbageCollector, gate)
+	deleted := windowStart.Add(time.Hour)
+	scheduler.retention.(*fakeJobs).deleted = &deleted
+	scheduler.Tick(ctx, windowStart.Add(2*time.Hour-time.Minute))
+	if state := jobState(t, store, constants.AutomationJobGarbageCollection); state.Status != constants.AutomationStatusCompleted || collector.calls != 2 {
+		t.Fatalf("scheduled unaudited completion = %+v, calls %d", state, collector.calls)
+	}
 }

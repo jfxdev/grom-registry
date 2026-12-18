@@ -648,10 +648,19 @@ func (s *Store) AcquireLifecycleLock(ctx context.Context, repositoryID, runID fo
 				return err
 			}
 		}
-		_, err = tx.NewInsert().Model(&lifecycleLockModel{
+		// Only a held lock is contention; every other failure is returned so
+		// a database fault is not mistaken for another running execution.
+		result, err := tx.NewInsert().Model(&lifecycleLockModel{
 			RepositoryID: repositoryID.String(), RunID: runID.String(), AcquiredAt: now,
-		}).Exec(ctx)
+		}).On("CONFLICT (repository_id) DO NOTHING").Exec(ctx)
 		if err != nil {
+			return err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted == 0 {
 			return registrydomain.ErrLifecycleRunActive
 		}
 		return nil

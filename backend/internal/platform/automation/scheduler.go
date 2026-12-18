@@ -52,6 +52,9 @@ type Scheduler struct {
 	gate      MaintenanceGate
 	logger    *slog.Logger
 	now       func() time.Time
+	// gcRetryAfter delays the next scheduled collection attempt after one
+	// that could not drain or begin maintenance.
+	gcRetryAfter time.Time
 }
 
 func NewScheduler(options Options, store *Store, retention RetentionJobs, collector *GarbageCollector, gate MaintenanceGate) *Scheduler {
@@ -107,7 +110,7 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) {
 		pending = s.runRetention(ctx, window)
 	}
 	if s.options.GCEnabled && ctx.Err() == nil {
-		s.runGarbageCollection(ctx, window, pending)
+		s.runGarbageCollection(ctx, window, now, pending)
 	}
 }
 
@@ -181,7 +184,7 @@ func (s *Scheduler) runRetentionTarget(ctx context.Context, key string, target R
 	return false
 }
 
-func (s *Scheduler) runGarbageCollection(ctx context.Context, window time.Time, retentionPending bool) {
+func (s *Scheduler) runGarbageCollection(ctx context.Context, window, now time.Time, retentionPending bool) {
 	key := constants.AutomationJobGarbageCollection
 	state, err := s.store.Job(ctx, key)
 	if err != nil {
@@ -210,6 +213,9 @@ func (s *Scheduler) runGarbageCollection(ctx context.Context, window time.Time, 
 		s.note(ctx, key, window, "Another maintenance operation is in progress; retrying in this window.")
 		return
 	}
+	if now.Before(s.gcRetryAfter) {
+		return
+	}
 	needed, err := s.collectionNeeded(ctx)
 	if err != nil {
 		s.logger.Error("check deletions since the last garbage collection", "error", err)
@@ -229,11 +235,19 @@ func (s *Scheduler) runGarbageCollection(ctx context.Context, window time.Time, 
 		return
 	}
 	actor := foundation.PrincipalRef{Kind: constants.SystemPrincipalKind, ID: foundation.ID(constants.SystemPrincipalID)}
-	run, err := s.collector.Run(jobCtx, constants.AutomationTriggerScheduled, actor, 2*time.Minute)
+	run, err := s.collector.Run(jobCtx, constants.AutomationTriggerScheduled, actor, constants.AutomationDrainTimeout)
+	if errors.Is(err, ErrCollectionNotRecorded) {
+		s.logger.Error("scheduled garbage collection completed but was not fully recorded", "run_id", run.ID, "error", err)
+		err = nil
+	}
 	switch {
 	case errors.Is(err, ErrMaintenanceActive) || (run == nil && errors.Is(err, context.DeadlineExceeded)):
-		_ = s.store.Release(jobCtx, key, window, previous, constants.AutomationStatusWaiting,
-			"Another maintenance operation is in progress; retrying in this window.", s.now())
+		s.gcRetryAfter = now.Add(constants.AutomationDrainRetryDelay)
+		message := "Another maintenance operation is in progress; retrying in this window."
+		if errors.Is(err, context.DeadlineExceeded) {
+			message = "In-flight registry requests did not finish in time; retrying later in this window."
+		}
+		_ = s.store.Release(jobCtx, key, window, previous, constants.AutomationStatusWaiting, message, s.now())
 	case err != nil:
 		s.logger.Error("scheduled garbage collection failed", "error", err)
 		runID := ""
@@ -320,16 +334,15 @@ func (s *Scheduler) RetentionLimit() int {
 	return s.options.RetentionLimit
 }
 
-// RetentionScheduleInfo reports the installation scheduler to MCP tools.
-func (s *Scheduler) RetentionScheduleInfo(now time.Time) (bool, int, *time.Time) {
-	if !s.options.RetentionEnabled {
-		return false, s.options.RetentionLimit, nil
+// RetentionScheduleInfo reports the installation scheduler and a
+// repository's next due window to MCP tools, using the same per-repository
+// state as RetentionStatus so a window that already ran is never reported.
+func (s *Scheduler) RetentionScheduleInfo(ctx context.Context, repositoryID foundation.ID, repositoryEnabled bool) (bool, int, *time.Time, error) {
+	status, err := s.RetentionStatus(ctx, repositoryID, repositoryEnabled)
+	if err != nil {
+		return false, 0, nil, err
 	}
-	next := s.options.Window.NextStart(now)
-	if window, inside := s.options.Window.Active(now); inside {
-		next = window
-	}
-	return true, s.options.RetentionLimit, &next
+	return status.Enabled, s.options.RetentionLimit, status.NextRunAt, nil
 }
 
 // GarbageCollections returns recent collections for display.

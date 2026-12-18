@@ -190,4 +190,20 @@ describe('RepositoryPolicyModal', () => {
       expect.objectContaining({ retentionSchedule: { enabled: true, maxDeletionsPerRun: 25 } }),
     )
   })
+
+  it('saves against the version the draft was loaded from', async () => {
+    const wrapper = mount(RepositoryPolicyModal, {
+      props: { project: 'payments', repository: { ...repository, policyVersion: 3 } },
+    })
+    // A background refetch replaces the repository with a newer policy set.
+    await wrapper.setProps({ repository: { ...repository, policyVersion: 4 } })
+    await wrapper.findAll('button').find((button) => button.text().includes('Save policies'))!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.replaceRepositoryPolicies).toHaveBeenCalledWith(
+      'payments',
+      repository.id,
+      expect.objectContaining({ expectedVersion: 3 }),
+    )
+  })
 })

@@ -48,6 +48,9 @@ function toInput(policy: Repository['policies'][number]): RepositoryPolicyInput 
   }
 }
 
+// The draft is saved against the version it was loaded from, so a newer
+// policy set saved meanwhile is reported as a conflict instead of overwritten.
+const loadedVersion = props.repository.policyVersion
 const policies = ref<RepositoryPolicyInput[]>(props.repository.policies.map(toInput))
 const schedule = ref<Required<RetentionScheduleInput>>({
   enabled: props.repository.retentionSchedule?.enabled ?? false,
@@ -160,7 +163,7 @@ async function save() {
   error.value = ''
   try {
     const policySet = await replaceRepositoryPolicies(props.project, props.repository.id, {
-      expectedVersion: props.repository.policyVersion,
+      expectedVersion: loadedVersion,
       policies: policies.value.map(toPayload),
       retentionSchedule: { ...schedule.value },
     })

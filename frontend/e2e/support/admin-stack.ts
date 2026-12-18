@@ -85,6 +85,9 @@ export default async function globalSetup() {
     GROM_AUTH_FAILURE_WINDOW: '1m',
     GROM_AUTH_BLOCK_DURATION: '1m',
     GROM_REGISTRY_HTTP_SECRET: 'admin-e2e-http-secret',
+    // The journeys assert the default-off schedules; never inherit the shell's.
+    GROM_SCHEDULED_RETENTION_ENABLED: 'false',
+    GROM_SCHEDULED_GC_ENABLED: 'false',
   }
   const compose = ['compose', '--ansi', 'never', '--project-name', project, '--file', join(root, 'deploy/compose/docker-compose.yml')]
   await writeFile(runtimeFile, JSON.stringify(runtime), 'utf8')

@@ -212,7 +212,9 @@ the socket. A scheduled collection:
 - waits until every scheduled retention run due in the window has finished and
   no lifecycle run holds its repository lock;
 - waits while a backup or another collection holds global maintenance, and
-  bounds its own drain so it never blocks traffic indefinitely;
+  bounds its own drain to two minutes so it never blocks traffic indefinitely.
+  After a drain timeout or a maintenance conflict it waits ten minutes before
+  pausing traffic again, so a long upload is not repeatedly blocked;
 - is skipped, and recorded as skipped, when no manifest was deleted since the
   last completed collection;
 - is claimed once per window in `automation_jobs`, so a restart or a second

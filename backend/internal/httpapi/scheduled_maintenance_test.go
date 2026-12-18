@@ -79,8 +79,18 @@ func TestWebRetentionScheduleAndMaintenanceStatus(t *testing.T) {
 	}
 	response = adminJSON(t, stack, http.MethodPut, policiesPath,
 		`{"expectedVersion":`+itoa(repository.PolicyVersion)+`,"policies":`+rule+`,"retentionSchedule":{"enabled":true,"maxDeletionsPerRun":1001}}`)
-	if response.Code != http.StatusConflict {
-		t.Fatalf("out-of-range schedule limit: got %d %s", response.Code, response.Body.String())
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("schedule limit above the maximum: got %d %s", response.Code, response.Body.String())
+	}
+	response = adminJSON(t, stack, http.MethodPut, policiesPath,
+		`{"expectedVersion":`+itoa(repository.PolicyVersion)+`,"policies":`+rule+`,"retentionSchedule":{"enabled":true,"maxDeletionsPerRun":0}}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("schedule limit below the minimum: got %d %s", response.Code, response.Body.String())
+	}
+	response = adminJSON(t, stack, http.MethodPut, policiesPath,
+		`{"expectedVersion":`+itoa(repository.PolicyVersion)+`,"policies":`+rule+`,"retentionSchedule":{"maxDeletionsPerRun":10}}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("schedule without enabled: got %d %s", response.Code, response.Body.String())
 	}
 	response = adminJSON(t, stack, http.MethodPut, policiesPath,
 		`{"expectedVersion":`+itoa(repository.PolicyVersion)+`,"policies":`+rule+`,"retentionSchedule":{"enabled":true,"maxDeletionsPerRun":40}}`)
