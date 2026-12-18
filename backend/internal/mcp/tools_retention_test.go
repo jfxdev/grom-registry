@@ -12,10 +12,10 @@ import (
 	registrydomain "github.com/jfxdev/grom/backend/internal/registry/domain"
 )
 
-type retentionWriterFunc func(context.Context, foundation.ID, foundation.ID, int, []registrydomain.Policy, foundation.PrincipalRef, foundation.ID) (*registrydomain.Repository, error)
+type retentionWriterFunc func(context.Context, foundation.ID, foundation.ID, int, []registrydomain.Policy, *registrydomain.RetentionSchedule, foundation.PrincipalRef, foundation.ID) (*registrydomain.Repository, error)
 
-func (f retentionWriterFunc) ReplaceRetentionRules(ctx context.Context, project, repository foundation.ID, version int, rules []registrydomain.Policy, actor foundation.PrincipalRef, key foundation.ID) (*registrydomain.Repository, error) {
-	return f(ctx, project, repository, version, rules, actor, key)
+func (f retentionWriterFunc) ReplaceRetentionRules(ctx context.Context, project, repository foundation.ID, version int, rules []registrydomain.Policy, schedule *registrydomain.RetentionSchedule, actor foundation.PrincipalRef, key foundation.ID) (*registrydomain.Repository, error) {
+	return f(ctx, project, repository, version, rules, schedule, actor, key)
 }
 
 type retentionSimulatorFunc func(context.Context, *registrydomain.Repository, []registrydomain.Policy) (*registrydomain.LifecyclePreview, error)
@@ -35,7 +35,7 @@ func TestRetentionToolAuthorizationAndReplacement(t *testing.T) {
 	input := ReplaceRetentionInput{RepositoryInput: base, ExpectedVersion: currentVersion, Rules: []RetentionRule{rule}}
 	calls := 0
 	var transactionErr error
-	tools.RetentionWriter = retentionWriterFunc(func(_ context.Context, project, repository foundation.ID, version int, rules []registrydomain.Policy, actor foundation.PrincipalRef, keyID foundation.ID) (*registrydomain.Repository, error) {
+	tools.RetentionWriter = retentionWriterFunc(func(_ context.Context, project, repository foundation.ID, version int, rules []registrydomain.Policy, _ *registrydomain.RetentionSchedule, actor foundation.PrincipalRef, keyID foundation.ID) (*registrydomain.Repository, error) {
 		calls++
 		if project != alphaProject.ID || repository != "api-id" || version != currentVersion || actor != admin || keyID != key ||
 			len(rules) != 1 || rules[0].Type != constants.RepositoryPolicyRetention || rules[0].ExcludeFromLifecycle {

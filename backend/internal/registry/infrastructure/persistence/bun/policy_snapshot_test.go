@@ -37,7 +37,7 @@ func TestRepositoryLookupsReadPoliciesAndVersionFromOneSnapshotUnderConcurrentWr
 				if next%3 == 0 {
 					policies = nil
 				}
-				if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, version, policies, now); err != nil {
+				if _, err := store.ReplaceRepositoryPolicies(ctx, repositoryID, version, policies, nil, now); err != nil {
 					writerErr <- err
 					return
 				}

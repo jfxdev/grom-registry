@@ -525,10 +525,10 @@ func TestLifecycleExecutionReconcilesOnceAndRevalidatesEachCandidate(t *testing.
 	})
 	actor := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}
 	distribution.beforeDelete = func(ctx context.Context) {
-		if _, err := repositories.ReplacePolicies(ctx, projectID, repositoryID, 0, nil, actor); !errors.Is(err, ErrRepositoryPolicyBusy) {
+		if _, err := repositories.ReplacePolicies(ctx, projectID, repositoryID, 0, nil, nil, actor); !errors.Is(err, ErrRepositoryPolicyBusy) {
 			t.Errorf("web policy replacement during deletion: %v", err)
 		}
-		if _, err := repositories.ReplaceRetentionRules(ctx, projectID, repositoryID, 0, nil, actor, "key"); !errors.Is(err, ErrRepositoryPolicyBusy) {
+		if _, err := repositories.ReplaceRetentionRules(ctx, projectID, repositoryID, 0, nil, nil, actor, "key"); !errors.Is(err, ErrRepositoryPolicyBusy) {
 			t.Errorf("MCP policy replacement during deletion: %v", err)
 		}
 	}

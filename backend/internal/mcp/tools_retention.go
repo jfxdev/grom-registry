@@ -14,7 +14,12 @@ import (
 )
 
 type RetentionWriter interface {
-	ReplaceRetentionRules(context.Context, foundation.ID, foundation.ID, int, []registrydomain.Policy, foundation.PrincipalRef, foundation.ID) (*registrydomain.Repository, error)
+	ReplaceRetentionRules(context.Context, foundation.ID, foundation.ID, int, []registrydomain.Policy, *registrydomain.RetentionSchedule, foundation.PrincipalRef, foundation.ID) (*registrydomain.Repository, error)
+}
+
+// RetentionScheduleInfo describes the installation-wide background scheduler.
+type RetentionScheduleInfo interface {
+	RetentionScheduleInfo(now time.Time) (enabled bool, installationLimit int, nextRunAt *time.Time)
 }
 
 type RetentionSimulator interface {
@@ -33,24 +38,40 @@ type RetentionRule struct {
 }
 
 type RetentionConfig struct {
-	PolicyVersion int             `json:"policyVersion"`
-	CanSave       bool            `json:"canSave"`
-	Rules         []RetentionRule `json:"rules"`
-	FixedRules    []RetentionRule `json:"fixedRules" jsonschema:"retention rules that also protect tags; managed in the web interface and included in simulation"`
+	PolicyVersion int               `json:"policyVersion"`
+	CanSave       bool              `json:"canSave"`
+	Rules         []RetentionRule   `json:"rules"`
+	FixedRules    []RetentionRule   `json:"fixedRules" jsonschema:"retention rules that also protect tags; managed in the web interface and included in simulation"`
+	Schedule      RetentionSchedule `json:"schedule" jsonschema:"opt-in unattended execution of these rules in the installation's maintenance window"`
+}
+
+type RetentionSchedule struct {
+	Enabled                     bool       `json:"enabled" jsonschema:"whether this repository's retention runs automatically"`
+	MaxDeletionsPerRun          int        `json:"maxDeletionsPerRun" jsonschema:"most eligible digests one scheduled run deletes, oldest first"`
+	InstallationEnabled         bool       `json:"installationEnabled" jsonschema:"whether the installation runs scheduled retention at all"`
+	EffectiveMaxDeletionsPerRun int        `json:"effectiveMaxDeletionsPerRun" jsonschema:"maxDeletionsPerRun capped by the installation-wide limit"`
+	NextRunAt                   *time.Time `json:"nextRunAt,omitempty" jsonschema:"start of the next window in which this repository is due"`
+}
+
+type RetentionScheduleInput struct {
+	Enabled            bool `json:"enabled" jsonschema:"run these retention rules automatically in each maintenance window"`
+	MaxDeletionsPerRun *int `json:"maxDeletionsPerRun,omitempty" jsonschema:"1-1000; defaults to the current value"`
 }
 
 type ReplaceRetentionInput struct {
 	RepositoryInput
-	ExpectedVersion int             `json:"expectedVersion" jsonschema:"current policyVersion returned by get_retention_config"`
-	Rules           []RetentionRule `json:"rules" jsonschema:"complete replacement for editable retention rules; [] clears them"`
+	ExpectedVersion int                     `json:"expectedVersion" jsonschema:"current policyVersion returned by get_retention_config"`
+	Rules           []RetentionRule         `json:"rules" jsonschema:"complete replacement for editable retention rules; [] clears them"`
+	Schedule        *RetentionScheduleInput `json:"schedule,omitempty" jsonschema:"scheduled-retention setting; omit to keep the current one"`
 }
 
 type SimulateRetentionInput struct {
 	RepositoryInput
-	ExpectedVersion *int             `json:"expectedVersion,omitempty" jsonschema:"current policyVersion; required when supplying proposed rules"`
-	Rules           *[]RetentionRule `json:"rules,omitempty" jsonschema:"proposed replacement; omit to evaluate saved rules; [] simulates clearing editable rules"`
-	AfterDigest     string           `json:"afterDigest,omitempty" jsonschema:"nextAfterDigest from the previous page; reuse the same rules and version"`
-	Limit           int              `json:"limit,omitempty" jsonschema:"maximum digests to return, 1-100, default 25"`
+	ExpectedVersion *int                    `json:"expectedVersion,omitempty" jsonschema:"current policyVersion; required when supplying proposed rules or schedule"`
+	Rules           *[]RetentionRule        `json:"rules,omitempty" jsonschema:"proposed replacement; omit to evaluate saved rules; [] simulates clearing editable rules"`
+	Schedule        *RetentionScheduleInput `json:"schedule,omitempty" jsonschema:"proposed scheduled-retention setting; omit to use the saved one"`
+	AfterDigest     string                  `json:"afterDigest,omitempty" jsonschema:"nextAfterDigest from the previous page; reuse the same rules and version"`
+	Limit           int                     `json:"limit,omitempty" jsonschema:"maximum digests to return, 1-100, default 25"`
 }
 
 type RetentionDecision struct {
@@ -62,14 +83,17 @@ type RetentionDecision struct {
 }
 
 type RetentionSimulation struct {
-	PolicyVersion    int                 `json:"policyVersion"`
-	EvaluatorVersion int                 `json:"evaluatorVersion"`
-	EvaluatedAt      time.Time           `json:"evaluatedAt"`
-	EligibleCount    int                 `json:"eligibleCount"`
-	RetainedCount    int                 `json:"retainedCount"`
-	BlockedCount     int                 `json:"blockedCount"`
-	Items            []RetentionDecision `json:"items"`
-	NextAfterDigest  string              `json:"nextAfterDigest,omitempty"`
+	PolicyVersion          int                 `json:"policyVersion"`
+	EvaluatorVersion       int                 `json:"evaluatorVersion"`
+	EvaluatedAt            time.Time           `json:"evaluatedAt"`
+	EligibleCount          int                 `json:"eligibleCount"`
+	RetainedCount          int                 `json:"retainedCount"`
+	BlockedCount           int                 `json:"blockedCount"`
+	Schedule               RetentionSchedule   `json:"schedule" jsonschema:"saved or proposed scheduled-retention setting"`
+	ScheduledDeletionCount int                 `json:"scheduledDeletionCount" jsonschema:"eligible digests the next scheduled run would delete; 0 when the schedule or the installation scheduler is off"`
+	DeferredCount          int                 `json:"deferredCount" jsonschema:"eligible digests beyond the per-run limit, left for later windows"`
+	Items                  []RetentionDecision `json:"items"`
+	NextAfterDigest        string              `json:"nextAfterDigest,omitempty"`
 }
 
 var (
@@ -78,6 +102,7 @@ var (
 	errRetentionVersion       = errors.New("expectedVersion must match the current policyVersion; reload the retention configuration")
 	errInvalidRetentionRules  = errors.New("invalid retention rules: check enabled limits, tag globs, and the total limit of 16 repository policies")
 	errRetentionBusy          = errors.New("lifecycle execution is in progress; retry after it finishes")
+	errRetentionSchedule      = errors.New("invalid schedule: maxDeletionsPerRun must be between 1 and 1000")
 )
 
 func (t *tools) getRetentionConfig(ctx context.Context, principal foundation.PrincipalRef, input RepositoryInput) (RetentionConfig, error) {
@@ -85,7 +110,7 @@ func (t *tools) getRetentionConfig(ctx context.Context, principal foundation.Pri
 	if err != nil {
 		return RetentionConfig{}, err
 	}
-	return retentionConfigDTO(target, t.RetentionWriter != nil && lifecycleConfigKeyID(ctx) != ""), nil
+	return t.retentionConfigDTO(target, t.RetentionWriter != nil && lifecycleConfigKeyID(ctx) != ""), nil
 }
 
 func (t *tools) replaceRetentionConfig(ctx context.Context, principal foundation.PrincipalRef, input ReplaceRetentionInput) (RetentionConfig, error) {
@@ -103,14 +128,56 @@ func (t *tools) replaceRetentionConfig(ctx context.Context, principal foundation
 	if input.ExpectedVersion != target.PolicyVersion {
 		return RetentionConfig{}, errRetentionVersion
 	}
+	schedule, err := proposedSchedule(target.RetentionSchedule, input.Schedule)
+	if err != nil {
+		return RetentionConfig{}, err
+	}
 	if t.RetentionWriter == nil {
 		return RetentionConfig{}, errUnavailable
 	}
-	saved, err := t.RetentionWriter.ReplaceRetentionRules(ctx, target.ProjectID, target.ID, input.ExpectedVersion, retentionPolicies(input.Rules), principal, keyID)
+	saved, err := t.RetentionWriter.ReplaceRetentionRules(ctx, target.ProjectID, target.ID, input.ExpectedVersion, retentionPolicies(input.Rules), schedule, principal, keyID)
 	if err != nil {
 		return RetentionConfig{}, t.retentionError(ctx, "replace retention rules", err)
 	}
-	return retentionConfigDTO(saved, true), nil
+	return t.retentionConfigDTO(saved, true), nil
+}
+
+// proposedSchedule converts a tool argument, keeping the current deletion
+// limit when it is omitted. A nil argument keeps the whole saved setting.
+func proposedSchedule(current registrydomain.RetentionSchedule, input *RetentionScheduleInput) (*registrydomain.RetentionSchedule, error) {
+	if input == nil {
+		return nil, nil
+	}
+	schedule := registrydomain.RetentionSchedule{Enabled: input.Enabled, MaxDeletionsPerRun: current.MaxDeletionsPerRun}
+	if input.MaxDeletionsPerRun != nil {
+		schedule.MaxDeletionsPerRun = *input.MaxDeletionsPerRun
+	}
+	if schedule.MaxDeletionsPerRun == 0 && input.MaxDeletionsPerRun == nil {
+		schedule.MaxDeletionsPerRun = constants.DefaultRetentionScheduleMaxDeletions
+	}
+	if schedule.MaxDeletionsPerRun < 1 || schedule.MaxDeletionsPerRun > constants.MaxRetentionScheduleDeletions {
+		return nil, errRetentionSchedule
+	}
+	return &schedule, nil
+}
+
+func (t *tools) retentionScheduleDTO(schedule registrydomain.RetentionSchedule) RetentionSchedule {
+	output := RetentionSchedule{
+		Enabled: schedule.Enabled, MaxDeletionsPerRun: schedule.MaxDeletionsPerRun,
+		EffectiveMaxDeletionsPerRun: schedule.MaxDeletionsPerRun,
+	}
+	if t.RetentionSchedule == nil {
+		return output
+	}
+	enabled, limit, next := t.RetentionSchedule.RetentionScheduleInfo(time.Now().UTC())
+	output.InstallationEnabled = enabled
+	if limit > 0 && limit < output.EffectiveMaxDeletionsPerRun {
+		output.EffectiveMaxDeletionsPerRun = limit
+	}
+	if enabled && schedule.Enabled {
+		output.NextRunAt = next
+	}
+	return output
 }
 
 func (t *tools) simulateRetention(ctx context.Context, principal foundation.PrincipalRef, input SimulateRetentionInput) (RetentionSimulation, error) {
@@ -118,7 +185,7 @@ func (t *tools) simulateRetention(ctx context.Context, principal foundation.Prin
 	if err != nil {
 		return RetentionSimulation{}, err
 	}
-	if (input.Rules != nil && input.ExpectedVersion == nil) ||
+	if ((input.Rules != nil || input.Schedule != nil) && input.ExpectedVersion == nil) ||
 		(input.ExpectedVersion != nil && *input.ExpectedVersion != target.PolicyVersion) {
 		return RetentionSimulation{}, errRetentionVersion
 	}
@@ -134,6 +201,13 @@ func (t *tools) simulateRetention(ctx context.Context, principal foundation.Prin
 	if t.RetentionSimulator == nil {
 		return RetentionSimulation{}, errUnavailable
 	}
+	schedule, err := proposedSchedule(target.RetentionSchedule, input.Schedule)
+	if err != nil {
+		return RetentionSimulation{}, err
+	}
+	if schedule == nil {
+		schedule = &target.RetentionSchedule
+	}
 	var proposed []registrydomain.Policy
 	if input.Rules != nil {
 		proposed = retentionPolicies(*input.Rules)
@@ -144,15 +218,21 @@ func (t *tools) simulateRetention(ctx context.Context, principal foundation.Prin
 	}
 	start := sort.Search(len(result.Items), func(i int) bool { return result.Items[i].Digest > input.AfterDigest })
 	end := min(start+page.Limit, len(result.Items))
+	scheduleDTO := t.retentionScheduleDTO(*schedule)
 	output := RetentionSimulation{
 		PolicyVersion: result.PolicyVersion, EvaluatorVersion: result.EvaluatorVersion, EvaluatedAt: result.InventoryAt,
 		EligibleCount: result.EligibleCount, RetainedCount: result.RetainedCount, BlockedCount: result.BlockedCount,
+		Schedule: scheduleDTO,
 		Items: mapItems(result.Items[start:end], func(item registrydomain.LifecyclePreviewItem) RetentionDecision {
 			return RetentionDecision{Digest: item.Digest, Tags: append([]string{}, item.Tags...), Decision: item.Decision, Reasons: item.Reasons, ChildDigests: item.ChildDigests}
 		}),
 	}
 	if end < len(result.Items) {
 		output.NextAfterDigest = result.Items[end-1].Digest
+	}
+	if scheduleDTO.Enabled && scheduleDTO.InstallationEnabled {
+		output.ScheduledDeletionCount = min(result.EligibleCount, scheduleDTO.EffectiveMaxDeletionsPerRun)
+		output.DeferredCount = result.EligibleCount - output.ScheduledDeletionCount
 	}
 	return output, nil
 }
@@ -187,10 +267,11 @@ func (t *tools) retentionError(ctx context.Context, operation string, err error)
 	}
 }
 
-func retentionConfigDTO(target *registrydomain.Repository, canSave bool) RetentionConfig {
+func (t *tools) retentionConfigDTO(target *registrydomain.Repository, canSave bool) RetentionConfig {
 	editable, fixed := registryapp.RetentionRules(target.Policies)
 	return RetentionConfig{PolicyVersion: target.PolicyVersion, CanSave: canSave,
-		Rules: mapItems(editable, retentionRuleDTO), FixedRules: mapItems(fixed, retentionRuleDTO)}
+		Rules: mapItems(editable, retentionRuleDTO), FixedRules: mapItems(fixed, retentionRuleDTO),
+		Schedule: t.retentionScheduleDTO(target.RetentionSchedule)}
 }
 
 func retentionRuleDTO(policy registrydomain.Policy) RetentionRule {

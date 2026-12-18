@@ -318,6 +318,57 @@ func (e AuditResourceKind) Valid() bool {
 	}
 }
 
+// Defines values for AutomationAttemptStatus.
+const (
+	AutomationAttemptStatusCompleted          AutomationAttemptStatus = "completed"
+	AutomationAttemptStatusFailed             AutomationAttemptStatus = "failed"
+	AutomationAttemptStatusInterrupted        AutomationAttemptStatus = "interrupted"
+	AutomationAttemptStatusPartiallyCompleted AutomationAttemptStatus = "partially_completed"
+	AutomationAttemptStatusRunning            AutomationAttemptStatus = "running"
+	AutomationAttemptStatusSkipped            AutomationAttemptStatus = "skipped"
+	AutomationAttemptStatusWaiting            AutomationAttemptStatus = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the AutomationAttemptStatus enum.
+func (e AutomationAttemptStatus) Valid() bool {
+	switch e {
+	case AutomationAttemptStatusCompleted:
+		return true
+	case AutomationAttemptStatusFailed:
+		return true
+	case AutomationAttemptStatusInterrupted:
+		return true
+	case AutomationAttemptStatusPartiallyCompleted:
+		return true
+	case AutomationAttemptStatusRunning:
+		return true
+	case AutomationAttemptStatusSkipped:
+		return true
+	case AutomationAttemptStatusWaiting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AutomationTrigger.
+const (
+	AutomationTriggerManual    AutomationTrigger = "manual"
+	AutomationTriggerScheduled AutomationTrigger = "scheduled"
+)
+
+// Valid indicates whether the value is a known member of the AutomationTrigger enum.
+func (e AutomationTrigger) Valid() bool {
+	switch e {
+	case AutomationTriggerManual:
+		return true
+	case AutomationTriggerScheduled:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BackupDiagnosticStatus.
 const (
 	BackupDiagnosticStatusAvailable   BackupDiagnosticStatus = "available"
@@ -507,6 +558,30 @@ func (e DistributionDiagnosticStatus) Valid() bool {
 	case DistributionDiagnosticStatusAvailable:
 		return true
 	case DistributionDiagnosticStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GarbageCollectionRunStatus.
+const (
+	GarbageCollectionRunStatusCompleted   GarbageCollectionRunStatus = "completed"
+	GarbageCollectionRunStatusFailed      GarbageCollectionRunStatus = "failed"
+	GarbageCollectionRunStatusInterrupted GarbageCollectionRunStatus = "interrupted"
+	GarbageCollectionRunStatusRunning     GarbageCollectionRunStatus = "running"
+)
+
+// Valid indicates whether the value is a known member of the GarbageCollectionRunStatus enum.
+func (e GarbageCollectionRunStatus) Valid() bool {
+	switch e {
+	case GarbageCollectionRunStatusCompleted:
+		return true
+	case GarbageCollectionRunStatusFailed:
+		return true
+	case GarbageCollectionRunStatusInterrupted:
+		return true
+	case GarbageCollectionRunStatusRunning:
 		return true
 	default:
 		return false
@@ -1133,6 +1208,40 @@ type AuditEventPage struct {
 // AuditResourceKind defines model for AuditResourceKind.
 type AuditResourceKind string
 
+// AutomationAttempt Latest scheduled attempt of a background job.
+type AutomationAttempt struct {
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
+	Message     string     `json:"message"`
+
+	// RunId Lifecycle or garbage-collection run created by the attempt, when one was created.
+	RunId     *string                 `json:"runId,omitempty"`
+	StartedAt *time.Time              `json:"startedAt,omitempty"`
+	Status    AutomationAttemptStatus `json:"status"`
+	UpdatedAt time.Time               `json:"updatedAt"`
+
+	// WindowAt Start of the maintenance window that the attempt belongs to.
+	WindowAt *time.Time `json:"windowAt,omitempty"`
+}
+
+// AutomationAttemptStatus defines model for AutomationAttempt.Status.
+type AutomationAttemptStatus string
+
+// AutomationSchedule defines model for AutomationSchedule.
+type AutomationSchedule struct {
+	// Enabled Whether this background job is enabled for the installation.
+	Enabled     bool               `json:"enabled"`
+	LastAttempt *AutomationAttempt `json:"lastAttempt,omitempty"`
+
+	// NextRunAt Start of the next window in which the job is due; null when the job is disabled.
+	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
+
+	// Window Daily window in which background maintenance may start. Configured by deployment environment variables.
+	Window MaintenanceWindow `json:"window"`
+}
+
+// AutomationTrigger defines model for AutomationTrigger.
+type AutomationTrigger string
+
 // BackupDiagnostic defines model for BackupDiagnostic.
 type BackupDiagnostic struct {
 	LastBackupAt *time.Time             `json:"lastBackupAt"`
@@ -1310,12 +1419,40 @@ type Error struct {
 
 // GarbageCollection defines model for GarbageCollection.
 type GarbageCollection struct {
-	BytesAfter     int64     `json:"bytesAfter"`
-	BytesBefore    int64     `json:"bytesBefore"`
-	CompletedAt    time.Time `json:"completedAt"`
-	ReclaimedBytes int64     `json:"reclaimedBytes"`
-	StartedAt      time.Time `json:"startedAt"`
+	BytesAfter  int64     `json:"bytesAfter"`
+	BytesBefore int64     `json:"bytesBefore"`
+	CompletedAt time.Time `json:"completedAt"`
+	DurationMs  *int64    `json:"durationMs,omitempty"`
+
+	// Id Identifier of the recorded garbage-collection run.
+	Id             *openapi_types.UUID `json:"id,omitempty"`
+	ReclaimedBytes int64               `json:"reclaimedBytes"`
+	StartedAt      time.Time           `json:"startedAt"`
 }
+
+// GarbageCollectionOverview defines model for GarbageCollectionOverview.
+type GarbageCollectionOverview struct {
+	// Runs The ten most recent manual and scheduled garbage-collection runs, newest first.
+	Runs     []GarbageCollectionRun `json:"runs"`
+	Schedule AutomationSchedule     `json:"schedule"`
+}
+
+// GarbageCollectionRun defines model for GarbageCollectionRun.
+type GarbageCollectionRun struct {
+	BytesAfter     *int64                     `json:"bytesAfter,omitempty"`
+	BytesBefore    *int64                     `json:"bytesBefore,omitempty"`
+	CompletedAt    *time.Time                 `json:"completedAt,omitempty"`
+	DurationMs     *int64                     `json:"durationMs,omitempty"`
+	Id             openapi_types.UUID         `json:"id"`
+	Message        string                     `json:"message"`
+	ReclaimedBytes *int64                     `json:"reclaimedBytes,omitempty"`
+	StartedAt      time.Time                  `json:"startedAt"`
+	Status         GarbageCollectionRunStatus `json:"status"`
+	Trigger        AutomationTrigger          `json:"trigger"`
+}
+
+// GarbageCollectionRunStatus defines model for GarbageCollectionRun.Status.
+type GarbageCollectionRunStatus string
 
 // Health defines model for Health.
 type Health struct {
@@ -1401,6 +1538,7 @@ type LifecycleRun struct {
 	RepositoryId string             `json:"repositoryId"`
 	StartedAt    time.Time          `json:"startedAt"`
 	Status       LifecycleRunStatus `json:"status"`
+	Trigger      *AutomationTrigger `json:"trigger,omitempty"`
 }
 
 // LifecycleRunStatus defines model for LifecycleRun.Status.
@@ -1427,6 +1565,15 @@ type LifecycleRunPage struct {
 type LoginRequest struct {
 	Email    openapi_types.Email `json:"email"`
 	Password string              `json:"password"`
+}
+
+// MaintenanceWindow Daily window in which background maintenance may start. Configured by deployment environment variables.
+type MaintenanceWindow struct {
+	DurationMinutes int `json:"durationMinutes"`
+
+	// Start Local start time (HH:MM) in the window time zone.
+	Start    string `json:"start"`
+	Timezone string `json:"timezone"`
 }
 
 // ManifestInventory defines model for ManifestInventory.
@@ -1587,6 +1734,9 @@ type RegistryToken struct {
 type ReplaceRepositoryPoliciesRequest struct {
 	ExpectedVersion int                     `json:"expectedVersion"`
 	Policies        []RepositoryPolicyInput `json:"policies"`
+
+	// RetentionSchedule Omit to keep the current scheduled-retention setting.
+	RetentionSchedule *RetentionScheduleInput `json:"retentionSchedule,omitempty"`
 }
 
 // Repository defines model for Repository.
@@ -1610,8 +1760,11 @@ type Repository struct {
 	ProfileNeedsReview bool                     `json:"profileNeedsReview"`
 	ProfileSource      RepositoryProfileSource  `json:"profileSource"`
 	ProjectId          openapi_types.UUID       `json:"projectId"`
-	Status             RepositoryStatus         `json:"status"`
-	UpdatedAt          time.Time                `json:"updatedAt"`
+
+	// RetentionSchedule Opt-in scheduled execution of the repository's retention rules. It is part of the versioned policy set.
+	RetentionSchedule RetentionSchedule `json:"retentionSchedule"`
+	Status            RepositoryStatus  `json:"status"`
+	UpdatedAt         time.Time         `json:"updatedAt"`
 }
 
 // RepositoryCreationSource How the logical repository was first registered in Grom.
@@ -1682,7 +1835,10 @@ type RepositoryPolicyInput struct {
 type RepositoryPolicySet struct {
 	Policies     []RepositoryPolicy `json:"policies"`
 	RepositoryId openapi_types.UUID `json:"repositoryId"`
-	Version      int                `json:"version"`
+
+	// RetentionSchedule Opt-in scheduled execution of the repository's retention rules. It is part of the versioned policy set.
+	RetentionSchedule RetentionSchedule `json:"retentionSchedule"`
+	Version           int               `json:"version"`
 }
 
 // RepositoryPolicyType defines model for RepositoryPolicyType.
@@ -1717,6 +1873,35 @@ type RepositorySelection struct {
 
 // RepositoryStatus defines model for RepositoryStatus.
 type RepositoryStatus string
+
+// RetentionAutomation defines model for RetentionAutomation.
+type RetentionAutomation struct {
+	// EffectiveMaxDeletionsPerRun The repository limit capped by the installation-wide limit.
+	EffectiveMaxDeletionsPerRun int                `json:"effectiveMaxDeletionsPerRun"`
+	PolicyVersion               int                `json:"policyVersion"`
+	RepositoryId                openapi_types.UUID `json:"repositoryId"`
+
+	// RetentionSchedule Opt-in scheduled execution of the repository's retention rules. It is part of the versioned policy set.
+	RetentionSchedule RetentionSchedule  `json:"retentionSchedule"`
+	Schedule          AutomationSchedule `json:"schedule"`
+}
+
+// RetentionSchedule Opt-in scheduled execution of the repository's retention rules. It is part of the versioned policy set.
+type RetentionSchedule struct {
+	// Enabled Run retention automatically in every maintenance window, without a manual preview.
+	Enabled bool `json:"enabled"`
+
+	// MaxDeletionsPerRun Most eligible digests deleted by one scheduled run, oldest first; the rest wait for a later window.
+	MaxDeletionsPerRun int `json:"maxDeletionsPerRun"`
+}
+
+// RetentionScheduleInput defines model for RetentionScheduleInput.
+type RetentionScheduleInput struct {
+	Enabled bool `json:"enabled"`
+
+	// MaxDeletionsPerRun Defaults to the current value, or 50 for a repository that never set one.
+	MaxDeletionsPerRun *int `json:"maxDeletionsPerRun,omitempty"`
+}
 
 // ServiceAccount defines model for ServiceAccount.
 type ServiceAccount struct {

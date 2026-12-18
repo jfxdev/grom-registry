@@ -20,6 +20,8 @@ type repositoryModel struct {
 	ProfileInferredAt  *time.Time `bun:"profile_inferred_at"`
 	ProfileNeedsReview bool       `bun:"profile_needs_review,notnull"`
 	PolicyVersion      int        `bun:"policy_version,notnull"`
+	ScheduleEnabled    bool       `bun:"retention_schedule_enabled,notnull"`
+	ScheduleMaxDeletes int        `bun:"retention_schedule_max_deletions,notnull"`
 	CreatedAt          time.Time  `bun:"created_at,notnull"`
 	UpdatedAt          time.Time  `bun:"updated_at,notnull"`
 }
@@ -129,6 +131,7 @@ type lifecycleRunModel struct {
 	RepositoryID  string     `bun:"repository_id,notnull"`
 	ActorID       string     `bun:"actor_id,notnull"`
 	Reason        string     `bun:"reason,notnull"`
+	Trigger       string     `bun:"trigger_kind,notnull"`
 	Status        string     `bun:"status,notnull"`
 	StartedAt     time.Time  `bun:"started_at,notnull"`
 	CompletedAt   *time.Time `bun:"completed_at"`

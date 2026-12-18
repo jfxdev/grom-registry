@@ -303,11 +303,14 @@ func (s *RepositoryService) FindByID(ctx context.Context, repositoryID foundatio
 	return s.store.FindRepositoryByID(ctx, repositoryID)
 }
 
+// ReplacePolicies replaces the whole policy set. A nil schedule keeps the
+// repository's scheduled-retention setting; either way the version advances.
 func (s *RepositoryService) ReplacePolicies(
 	ctx context.Context,
 	projectID, repositoryID foundation.ID,
 	expectedVersion int,
 	policies []registrydomain.Policy,
+	schedule *registrydomain.RetentionSchedule,
 	actor foundation.PrincipalRef,
 ) (*registrydomain.Repository, error) {
 	target, err := s.store.FindRepositoryByID(ctx, repositoryID)
@@ -316,6 +319,10 @@ func (s *RepositoryService) ReplacePolicies(
 	}
 	if target.ProjectID != projectID {
 		return nil, sql.ErrNoRows
+	}
+	schedule, err = normalizeRetentionSchedule(target.RetentionSchedule, schedule)
+	if err != nil {
+		return nil, err
 	}
 	if expectedVersion < 0 {
 		return nil, fmt.Errorf("expected policy version must not be negative")
@@ -340,19 +347,24 @@ func (s *RepositoryService) ReplacePolicies(
 		return nil, err
 	}
 	defer release()
-	version, err := s.store.ReplaceRepositoryPolicies(ctx, target.ID, expectedVersion, policies, now)
+	version, err := s.store.ReplaceRepositoryPolicies(ctx, target.ID, expectedVersion, policies, schedule, now)
 	if err != nil {
 		return nil, err
 	}
 	target.PolicyVersion = version
 	target.Policies = policies
+	if schedule != nil {
+		target.RetentionSchedule = *schedule
+	}
 	target.UpdatedAt = now
 	if s.audit != nil {
 		if err := s.audit.Record(ctx, actor, constants.AuditRepositoryPoliciesUpdated,
 			constants.AuditResourceRepository, target.ID, map[string]any{
-				"previousVersion": expectedVersion,
-				"version":         version,
-				"policyCount":     len(policies),
+				"previousVersion":           expectedVersion,
+				"version":                   version,
+				"policyCount":               len(policies),
+				"retentionScheduleEnabled":  target.RetentionSchedule.Enabled,
+				"retentionScheduleMaxItems": target.RetentionSchedule.MaxDeletionsPerRun,
 			}); err != nil {
 			return nil, err
 		}

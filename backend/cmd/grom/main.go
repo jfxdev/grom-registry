@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	auditapp "github.com/jfxdev/grom/backend/internal/audit/application"
 	auditstore "github.com/jfxdev/grom/backend/internal/audit/infrastructure/persistence/bun"
@@ -20,6 +21,7 @@ import (
 	identityapp "github.com/jfxdev/grom/backend/internal/identity/application"
 	identitystore "github.com/jfxdev/grom/backend/internal/identity/infrastructure/persistence/bun"
 	identitysmtp "github.com/jfxdev/grom/backend/internal/identity/infrastructure/smtp"
+	"github.com/jfxdev/grom/backend/internal/platform/automation"
 	"github.com/jfxdev/grom/backend/internal/platform/backup"
 	"github.com/jfxdev/grom/backend/internal/platform/config"
 	"github.com/jfxdev/grom/backend/internal/platform/database"
@@ -218,6 +220,25 @@ func run(logger *slog.Logger) error {
 	if cfg.RegistryMaintenanceSocket != "" {
 		registryMaintenanceClient = registrymaintenance.NewClient(cfg.RegistryMaintenanceSocket)
 	}
+	maintenanceWindow, err := automation.ParseWindow(cfg.Automation.WindowStart, cfg.Automation.WindowDuration, cfg.Automation.WindowTimezone)
+	if err != nil {
+		return err
+	}
+	if cfg.Automation.GCEnabled && registryMaintenanceClient == nil {
+		return fmt.Errorf("GROM_SCHEDULED_GC_ENABLED requires GROM_REGISTRY_MAINTENANCE_SOCKET")
+	}
+	automationStore := automation.NewStore(db)
+	if err := automationStore.InterruptRunning(ctx, time.Now().UTC()); err != nil {
+		return fmt.Errorf("mark interrupted background maintenance: %w", err)
+	}
+	var garbageCollector *automation.GarbageCollector
+	if registryMaintenanceClient != nil {
+		garbageCollector = automation.NewGarbageCollector(automationStore, registryMaintenanceClient, maintenanceController, auditService)
+	}
+	scheduler := automation.NewScheduler(automation.Options{
+		Window: maintenanceWindow, RetentionEnabled: cfg.Automation.RetentionEnabled,
+		GCEnabled: cfg.Automation.GCEnabled, RetentionLimit: cfg.Automation.RetentionLimit, Logger: logger,
+	}, automationStore, &scheduledRetention{lifecycle: lifecycleService, projects: projectService}, garbageCollector, maintenanceController)
 	diagnosticsService := diagnostics.New(diagnostics.Options{
 		DatabaseKind: string(databaseKind),
 		Deployment: diagnostics.Deployment{
@@ -240,7 +261,7 @@ func run(logger *slog.Logger) error {
 			TrustedProxies: cfg.TrustedProxies, AuthFailureLimit: cfg.AuthFailureLimit,
 			AuthFailureWindow: cfg.AuthFailureWindow, AuthBlockDuration: cfg.AuthBlockDuration,
 		},
-		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version},
+		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector},
 	)
 	if err != nil {
 		return err
@@ -262,11 +283,23 @@ func run(logger *slog.Logger) error {
 		serverErrors <- httpServer.ListenAndServe()
 	}()
 
+	schedulerDone := make(chan struct{})
+	go func() {
+		defer close(schedulerDone)
+		scheduler.Run(ctx)
+	}()
+
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		return httpServer.Shutdown(shutdownCtx)
+		err := httpServer.Shutdown(shutdownCtx)
+		select {
+		case <-schedulerDone:
+		case <-shutdownCtx.Done():
+			logger.Warn("background maintenance was still running at shutdown")
+		}
+		return err
 	case err := <-serverErrors:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil

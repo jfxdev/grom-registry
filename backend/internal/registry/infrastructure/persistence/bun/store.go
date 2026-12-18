@@ -271,9 +271,10 @@ func (s *Store) ReplaceRepositoryPolicies(
 	repositoryID foundation.ID,
 	expectedVersion int,
 	policies []registrydomain.Policy,
+	schedule *registrydomain.RetentionSchedule,
 	updatedAt time.Time,
 ) (int, error) {
-	return s.replacePolicies(ctx, repositoryID, expectedVersion, policies, updatedAt, nil)
+	return s.replacePolicies(ctx, repositoryID, expectedVersion, policies, schedule, updatedAt, nil)
 }
 
 func (s *Store) ReplaceRetentionPolicies(
@@ -282,29 +283,38 @@ func (s *Store) ReplaceRetentionPolicies(
 	expectedVersion int,
 	removed []foundation.ID,
 	policies []registrydomain.Policy,
+	schedule *registrydomain.RetentionSchedule,
 	updatedAt time.Time,
 ) (int, error) {
 	if removed == nil {
 		removed = []foundation.ID{}
 	}
-	return s.replacePolicies(ctx, repositoryID, expectedVersion, policies, updatedAt, removed)
+	return s.replacePolicies(ctx, repositoryID, expectedVersion, policies, schedule, updatedAt, removed)
 }
 
 // A nil removed slice replaces the whole set. A non-nil slice names only the
 // retention rows that the application has authorized this replacement to edit.
+// A nil schedule keeps the stored retention schedule; either way the schedule
+// shares the policy version.
 func (s *Store) replacePolicies(
 	ctx context.Context,
 	repositoryID foundation.ID,
 	expectedVersion int,
 	policies []registrydomain.Policy,
+	schedule *registrydomain.RetentionSchedule,
 	updatedAt time.Time,
 	removed []foundation.ID,
 ) (int, error) {
 	nextVersion := expectedVersion + 1
 	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		result, err := tx.NewUpdate().Model((*repositoryModel)(nil)).
+		update := tx.NewUpdate().Model((*repositoryModel)(nil)).
 			Set("policy_version = ?", nextVersion).
-			Set("updated_at = ?", updatedAt).
+			Set("updated_at = ?", updatedAt)
+		if schedule != nil {
+			update = update.Set("retention_schedule_enabled = ?", schedule.Enabled).
+				Set("retention_schedule_max_deletions = ?", schedule.MaxDeletionsPerRun)
+		}
+		result, err := update.
 			Where("id = ?", repositoryID.String()).
 			Where("policy_version = ?", expectedVersion).Exec(ctx)
 		if err != nil {
@@ -343,12 +353,17 @@ func (s *Store) replacePolicies(
 func (s *Store) loadRepositoryPolicies(ctx context.Context, repository *registrydomain.Repository) error {
 	var rows []struct {
 		policyModel
-		RepositoryPolicyVersion int `bun:"repository_policy_version"`
+		RepositoryPolicyVersion int  `bun:"repository_policy_version"`
+		ScheduleEnabled         bool `bun:"repository_schedule_enabled"`
+		ScheduleMaxDeletions    int  `bun:"repository_schedule_max_deletions"`
 	}
-	// Read the policy set and its version in the same SELECT. The left join
-	// carries the current version even when the last policy has been removed.
+	// Read the policy set, its retention schedule, and their version in the
+	// same SELECT. The left join carries the current version even when the
+	// last policy has been removed.
 	if err := s.db.NewRaw(`
-		SELECT rp.*, rr.policy_version AS repository_policy_version
+		SELECT rp.*, rr.policy_version AS repository_policy_version,
+			rr.retention_schedule_enabled AS repository_schedule_enabled,
+			rr.retention_schedule_max_deletions AS repository_schedule_max_deletions
 		FROM registry_repositories AS rr
 		LEFT JOIN repository_policies AS rp ON rp.repository_id = rr.id
 		WHERE rr.id = ?
@@ -372,7 +387,25 @@ func (s *Store) loadRepositoryPolicies(ctx context.Context, repository *registry
 	}
 	repository.Policies = policies
 	repository.PolicyVersion = rows[0].RepositoryPolicyVersion
+	repository.RetentionSchedule = registrydomain.RetentionSchedule{
+		Enabled: rows[0].ScheduleEnabled, MaxDeletionsPerRun: rows[0].ScheduleMaxDeletions,
+	}
 	return nil
+}
+
+// ListScheduledRetentionRepositories returns repositories that opted into
+// scheduled retention, without policies or usage, in a stable order.
+func (s *Store) ListScheduledRetentionRepositories(ctx context.Context) ([]registrydomain.Repository, error) {
+	var models []repositoryModel
+	if err := s.db.NewSelect().Model(&models).Where("retention_schedule_enabled = ?", true).
+		OrderExpr("project_id ASC, name ASC").Scan(ctx); err != nil {
+		return nil, err
+	}
+	repositories := make([]registrydomain.Repository, 0, len(models))
+	for i := range models {
+		repositories = append(repositories, *toRepository(&models[i]))
+	}
+	return repositories, nil
 }
 
 func fromRepository(repository *registrydomain.Repository) *repositoryModel {
@@ -388,6 +421,9 @@ func fromRepository(repository *registrydomain.Repository) *repositoryModel {
 	if repository.CreationSource == "" {
 		repository.CreationSource = constants.RepositoryCreationManual
 	}
+	if repository.RetentionSchedule.MaxDeletionsPerRun == 0 {
+		repository.RetentionSchedule.MaxDeletionsPerRun = constants.DefaultRetentionScheduleMaxDeletions
+	}
 	return &repositoryModel{
 		ID: repository.ID.String(), ProjectID: repository.ProjectID.String(), Name: repository.Name,
 		Description: repository.Description, Status: repository.Status, CreationSource: repository.CreationSource,
@@ -395,6 +431,8 @@ func fromRepository(repository *registrydomain.Repository) *repositoryModel {
 		ProfileConfidence: repository.ProfileConfidence, ProfileInferredAt: repository.ProfileInferredAt,
 		ProfileNeedsReview: repository.ProfileNeedsReview,
 		PolicyVersion:      repository.PolicyVersion,
+		ScheduleEnabled:    repository.RetentionSchedule.Enabled,
+		ScheduleMaxDeletes: repository.RetentionSchedule.MaxDeletionsPerRun,
 		CreatedAt:          repository.CreatedAt, UpdatedAt: repository.UpdatedAt,
 	}
 }
@@ -406,7 +444,10 @@ func toRepository(model *repositoryModel) *registrydomain.Repository {
 		Profile: model.Profile, ProfileSource: model.ProfileSource,
 		ProfileConfidence: model.ProfileConfidence, ProfileInferredAt: model.ProfileInferredAt,
 		ProfileNeedsReview: model.ProfileNeedsReview, PolicyVersion: model.PolicyVersion,
-		Policies:       []registrydomain.Policy{},
+		Policies: []registrydomain.Policy{},
+		RetentionSchedule: registrydomain.RetentionSchedule{
+			Enabled: model.ScheduleEnabled, MaxDeletionsPerRun: model.ScheduleMaxDeletes,
+		},
 		AccountedUsage: foundation.PendingStorageUsage(),
 		CreatedAt:      model.CreatedAt, UpdatedAt: model.UpdatedAt,
 	}

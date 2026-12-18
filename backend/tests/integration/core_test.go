@@ -326,7 +326,7 @@ func runRepositoryPersistenceFlow(
 		[]registrydomain.Policy{{
 			Type: constants.RepositoryPolicyRetention, Enabled: true,
 			ExpireAfterDays: intPointer(30), KeepLast: intPointer(5),
-		}},
+		}}, nil,
 		foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: admin.ID},
 	)
 	if err != nil {
@@ -336,7 +336,7 @@ func runRepositoryPersistenceFlow(
 		t.Fatalf("unexpected updated policies: %#v", updatedRepository)
 	}
 	if _, err := repositoryService.ReplacePolicies(
-		ctx, project.ID, repository.ID, 1, nil,
+		ctx, project.ID, repository.ID, 1, nil, nil,
 		foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: admin.ID},
 	); err == nil {
 		t.Fatal("expected stale policy version to be rejected")

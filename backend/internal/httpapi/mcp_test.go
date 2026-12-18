@@ -386,7 +386,7 @@ func TestMCPRetentionConfigurationRoundTrip(t *testing.T) {
 	before, err := stack.registry.ReplacePolicies(ctx, project.ID, repository.ID, repository.PolicyVersion, []registrydomain.Policy{
 		{Type: constants.RepositoryPolicyTagProtection, Enabled: true, PreventDeletion: true, TagPatterns: []string{"prod"}},
 		{Type: constants.RepositoryPolicyRetention, Enabled: true, ExcludeFromLifecycle: true, TagPatterns: []string{"stable-*"}, ExpireAfterDays: &days},
-	}, stack.adminRef)
+	}, nil, stack.adminRef)
 	if err != nil {
 		t.Fatal(err)
 	}

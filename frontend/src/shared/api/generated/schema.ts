@@ -92,7 +92,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getGarbageCollectionOverview"];
         put?: never;
         post: operations["runGarbageCollection"];
         delete?: never;
@@ -542,6 +542,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project}/repositories/{repositoryId}/retention-automation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getRetentionAutomation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/registry-policy-presets": {
         parameters: {
             query?: never;
@@ -856,6 +872,98 @@ export interface components {
             bytesAfter: number;
             /** Format: int64 */
             reclaimedBytes: number;
+            /**
+             * Format: uuid
+             * @description Identifier of the recorded garbage-collection run.
+             */
+            id?: string;
+            /** Format: int64 */
+            durationMs?: number;
+        };
+        GarbageCollectionRun: {
+            /** Format: uuid */
+            id: string;
+            trigger: components["schemas"]["AutomationTrigger"];
+            /** @enum {string} */
+            status: "running" | "completed" | "failed" | "interrupted";
+            message: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            completedAt?: string | null;
+            /** Format: int64 */
+            durationMs?: number | null;
+            /** Format: int64 */
+            bytesBefore?: number | null;
+            /** Format: int64 */
+            bytesAfter?: number | null;
+            /** Format: int64 */
+            reclaimedBytes?: number | null;
+        };
+        GarbageCollectionOverview: {
+            schedule: components["schemas"]["AutomationSchedule"];
+            /** @description The ten most recent manual and scheduled garbage-collection runs, newest first. */
+            runs: components["schemas"]["GarbageCollectionRun"][];
+        };
+        /** @enum {string} */
+        AutomationTrigger: "manual" | "scheduled";
+        /** @description Daily window in which background maintenance may start. Configured by deployment environment variables. */
+        MaintenanceWindow: {
+            /** @description Local start time (HH:MM) in the window time zone. */
+            start: string;
+            durationMinutes: number;
+            timezone: string;
+        };
+        /** @description Latest scheduled attempt of a background job. */
+        AutomationAttempt: {
+            /** @enum {string} */
+            status: "running" | "completed" | "partially_completed" | "failed" | "skipped" | "waiting" | "interrupted";
+            message: string;
+            /**
+             * Format: date-time
+             * @description Start of the maintenance window that the attempt belongs to.
+             */
+            windowAt?: string | null;
+            /** @description Lifecycle or garbage-collection run created by the attempt, when one was created. */
+            runId?: string | null;
+            /** Format: date-time */
+            startedAt?: string | null;
+            /** Format: date-time */
+            completedAt?: string | null;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AutomationSchedule: {
+            /** @description Whether this background job is enabled for the installation. */
+            enabled: boolean;
+            window: components["schemas"]["MaintenanceWindow"];
+            /**
+             * Format: date-time
+             * @description Start of the next window in which the job is due; null when the job is disabled.
+             */
+            nextRunAt?: string | null;
+            lastAttempt?: components["schemas"]["AutomationAttempt"] | null;
+        };
+        /** @description Opt-in scheduled execution of the repository's retention rules. It is part of the versioned policy set. */
+        RetentionSchedule: {
+            /** @description Run retention automatically in every maintenance window, without a manual preview. */
+            enabled: boolean;
+            /** @description Most eligible digests deleted by one scheduled run, oldest first; the rest wait for a later window. */
+            maxDeletionsPerRun: number;
+        };
+        RetentionScheduleInput: {
+            enabled: boolean;
+            /** @description Defaults to the current value, or 50 for a repository that never set one. */
+            maxDeletionsPerRun?: number;
+        };
+        RetentionAutomation: {
+            /** Format: uuid */
+            repositoryId: string;
+            policyVersion: number;
+            retentionSchedule: components["schemas"]["RetentionSchedule"];
+            /** @description The repository limit capped by the installation-wide limit. */
+            effectiveMaxDeletionsPerRun: number;
+            schedule: components["schemas"]["AutomationSchedule"];
         };
         /** @enum {string} */
         BackupStatus: "starting" | "quiescing" | "creating" | "complete" | "failed";
@@ -1259,6 +1367,7 @@ export interface components {
             profileNeedsReview: boolean;
             policyVersion: number;
             policies: components["schemas"]["RepositoryPolicy"][];
+            retentionSchedule: components["schemas"]["RetentionSchedule"];
             accountedUsage: components["schemas"]["AccountedStorageUsage"];
             /** Format: date-time */
             createdAt: string;
@@ -1285,10 +1394,13 @@ export interface components {
             repositoryId: string;
             version: number;
             policies: components["schemas"]["RepositoryPolicy"][];
+            retentionSchedule: components["schemas"]["RetentionSchedule"];
         };
         ReplaceRepositoryPoliciesRequest: {
             expectedVersion: number;
             policies: components["schemas"]["RepositoryPolicyInput"][];
+            /** @description Omit to keep the current scheduled-retention setting. */
+            retentionSchedule?: components["schemas"]["RetentionScheduleInput"];
         };
         PolicyPreset: {
             key: string;
@@ -1443,6 +1555,7 @@ export interface components {
             repository: string;
             actorId: string;
             reason: string;
+            trigger?: components["schemas"]["AutomationTrigger"];
             /** @enum {string} */
             status: "running" | "completed" | "partially_completed" | "failed";
             /** Format: date-time */
@@ -1642,6 +1755,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallationDiagnostics"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    getGarbageCollectionOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Garbage-collection schedule, latest scheduled attempt, and recent runs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GarbageCollectionOverview"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -2731,6 +2866,31 @@ export interface operations {
             };
         };
     };
+    getRetentionAutomation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project: components["parameters"]["Project"];
+                repositoryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scheduled retention configuration, window, and latest scheduled attempt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionAutomation"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     listRegistryPolicyPresets: {
         parameters: {
             query?: never;
@@ -3260,6 +3420,9 @@ export const signingDiagnosticStatusValues: ReadonlyArray<FlattenedDeepRequired<
 export const distributionDiagnosticStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["DistributionDiagnostic"]["status"]> = ["available", "unavailable"];
 export const storageDiagnosticStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["StorageDiagnostic"]["status"]> = ["available", "unavailable"];
 export const backupDiagnosticStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["BackupDiagnostic"]["status"]> = ["available", "unavailable"];
+export const garbageCollectionRunStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["GarbageCollectionRun"]["status"]> = ["running", "completed", "failed", "interrupted"];
+export const automationTriggerValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AutomationTrigger"]> = ["manual", "scheduled"];
+export const automationAttemptStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AutomationAttempt"]["status"]> = ["running", "completed", "partially_completed", "failed", "skipped", "waiting", "interrupted"];
 export const backupStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["BackupStatus"]> = ["starting", "quiescing", "creating", "complete", "failed"];
 export const backupOverviewPageSizeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["BackupOverview"]["pageSize"]> = [5];
 export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["identity.login_succeeded", "identity.login_failed", "identity.registry_auth_failed", "identity.user_created", "identity.user_promoted_to_system_admin", "identity.user_promoted_to_system_viewer", "identity.user_disabled", "identity.user_updated", "identity.user_reactivated", "identity.service_account_created", "identity.service_account_disabled", "identity.access_key_created", "identity.access_key_revoked", "identity.user_password_changed", "identity.user_password_reset_link_created", "identity.user_password_reset_completed", "projects.project_created", "projects.project_delete_requested", "projects.project_deleted", "projects.membership_upserted", "projects.membership_removed", "registry.repository_created_from_push", "registry.repository_created_from_pull_through", "registry.repository_policies_updated", "registry.repository_archived", "registry.repository_unarchived", "registry.repository_removed", "registry.artifact_deletion_started", "registry.artifact_deletion_completed", "registry.artifact_deletion_failed", "registry.lifecycle_preview_created", "registry.lifecycle_run_started", "registry.lifecycle_item_deleted", "registry.lifecycle_item_skipped", "registry.lifecycle_item_failed", "registry.lifecycle_run_completed", "registry.lifecycle_run_failed", "platform.restore_completed", "platform.backup_created", "platform.backup_delete_requested", "platform.backup_deleted", "platform.garbage_collection_started", "platform.garbage_collection_completed", "platform.garbage_collection_failed"];

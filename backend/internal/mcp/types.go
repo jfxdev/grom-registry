@@ -109,6 +109,7 @@ type LifecycleRun struct {
 	Repository  string             `json:"repository,omitempty"`
 	ActorID     string             `json:"actorId"`
 	Reason      string             `json:"reason,omitempty"`
+	Trigger     string             `json:"trigger" jsonschema:"manual or scheduled"`
 	Status      string             `json:"status"`
 	StartedAt   time.Time          `json:"startedAt"`
 	CompletedAt *time.Time         `json:"completedAt,omitempty"`
@@ -195,7 +196,7 @@ func lifecycleRunDTO(run registrydomain.LifecycleRun) LifecycleRun {
 	}
 	return LifecycleRun{
 		ID: run.ID.String(), Repository: run.Repository, ActorID: run.ActorID.String(), Reason: run.Reason,
-		Status: run.Status, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Items: items,
+		Trigger: run.Trigger, Status: run.Status, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Items: items,
 	}
 }
 

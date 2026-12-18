@@ -90,6 +90,22 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
   /api/v1/garbage-collections:
+    get:
+      tags: [System]
+      operationId: getGarbageCollectionOverview
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Garbage-collection schedule, latest scheduled attempt, and recent runs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GarbageCollectionOverview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       tags: [System]
       operationId: runGarbageCollection
@@ -982,6 +998,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /api/v1/projects/{project}/repositories/{repositoryId}/retention-automation:
+    get:
+      tags: [Registry Policies]
+      operationId: getRetentionAutomation
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Project"
+        - name: repositoryId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Scheduled retention configuration, window, and latest scheduled attempt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetentionAutomation"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/registry-policy-presets:
     get:
       tags: [Registry Policies]
@@ -1694,6 +1735,172 @@ components:
           type: integer
           format: int64
           minimum: 0
+        id:
+          type: string
+          format: uuid
+          description: Identifier of the recorded garbage-collection run.
+        durationMs:
+          type: integer
+          format: int64
+          minimum: 0
+    GarbageCollectionRun:
+      type: object
+      required: [id, trigger, status, message, startedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        trigger:
+          $ref: "#/components/schemas/AutomationTrigger"
+        status:
+          type: string
+          enum: [running, completed, failed, interrupted]
+        message:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        durationMs:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        bytesBefore:
+          type: integer
+          format: int64
+          nullable: true
+        bytesAfter:
+          type: integer
+          format: int64
+          nullable: true
+        reclaimedBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+    GarbageCollectionOverview:
+      type: object
+      required: [schedule, runs]
+      properties:
+        schedule:
+          $ref: "#/components/schemas/AutomationSchedule"
+        runs:
+          description: The ten most recent manual and scheduled garbage-collection runs, newest first.
+          type: array
+          items:
+            $ref: "#/components/schemas/GarbageCollectionRun"
+    AutomationTrigger:
+      type: string
+      enum: [manual, scheduled]
+    MaintenanceWindow:
+      description: Daily window in which background maintenance may start. Configured by deployment environment variables.
+      type: object
+      required: [start, durationMinutes, timezone]
+      properties:
+        start:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: Local start time (HH:MM) in the window time zone.
+        durationMinutes:
+          type: integer
+          minimum: 1
+        timezone:
+          type: string
+    AutomationAttempt:
+      description: Latest scheduled attempt of a background job.
+      type: object
+      required: [status, message, updatedAt]
+      properties:
+        status:
+          type: string
+          enum: [running, completed, partially_completed, failed, skipped, waiting, interrupted]
+        message:
+          type: string
+        windowAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Start of the maintenance window that the attempt belongs to.
+        runId:
+          type: string
+          nullable: true
+          description: Lifecycle or garbage-collection run created by the attempt, when one was created.
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+    AutomationSchedule:
+      type: object
+      required: [enabled, window]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether this background job is enabled for the installation.
+        window:
+          $ref: "#/components/schemas/MaintenanceWindow"
+        nextRunAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Start of the next window in which the job is due; null when the job is disabled.
+        lastAttempt:
+          allOf:
+            - $ref: "#/components/schemas/AutomationAttempt"
+          nullable: true
+    RetentionSchedule:
+      description: Opt-in scheduled execution of the repository's retention rules. It is part of the versioned policy set.
+      type: object
+      required: [enabled, maxDeletionsPerRun]
+      properties:
+        enabled:
+          type: boolean
+          description: Run retention automatically in every maintenance window, without a manual preview.
+        maxDeletionsPerRun:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Most eligible digests deleted by one scheduled run, oldest first; the rest wait for a later window.
+    RetentionScheduleInput:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        maxDeletionsPerRun:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Defaults to the current value, or 50 for a repository that never set one.
+    RetentionAutomation:
+      type: object
+      required: [repositoryId, policyVersion, retentionSchedule, effectiveMaxDeletionsPerRun, schedule]
+      properties:
+        repositoryId:
+          type: string
+          format: uuid
+        policyVersion:
+          type: integer
+          minimum: 0
+        retentionSchedule:
+          $ref: "#/components/schemas/RetentionSchedule"
+        effectiveMaxDeletionsPerRun:
+          type: integer
+          minimum: 1
+          description: The repository limit capped by the installation-wide limit.
+        schedule:
+          $ref: "#/components/schemas/AutomationSchedule"
     BackupStatus:
       type: string
       enum: [starting, quiescing, creating, complete, failed]
@@ -2461,7 +2668,7 @@ components:
       required:
         [id, projectId, name, description, status, profile, profileSource,
          profileConfidence, profileNeedsReview, creationSource, policyVersion,
-         policies, accountedUsage, createdAt, updatedAt]
+         policies, retentionSchedule, accountedUsage, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -2500,6 +2707,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RepositoryPolicy"
+        retentionSchedule:
+          $ref: "#/components/schemas/RetentionSchedule"
         accountedUsage:
           $ref: "#/components/schemas/AccountedStorageUsage"
         createdAt:
@@ -2545,7 +2754,7 @@ components:
             $ref: "#/components/schemas/RepositoryPolicyInput"
     RepositoryPolicySet:
       type: object
-      required: [repositoryId, version, policies]
+      required: [repositoryId, version, policies, retentionSchedule]
       properties:
         repositoryId:
           type: string
@@ -2557,6 +2766,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RepositoryPolicy"
+        retentionSchedule:
+          $ref: "#/components/schemas/RetentionSchedule"
     ReplaceRepositoryPoliciesRequest:
       type: object
       required: [expectedVersion, policies]
@@ -2569,6 +2780,10 @@ components:
           maxItems: 16
           items:
             $ref: "#/components/schemas/RepositoryPolicyInput"
+        retentionSchedule:
+          allOf:
+            - $ref: "#/components/schemas/RetentionScheduleInput"
+          description: Omit to keep the current scheduled-retention setting.
     PolicyPreset:
       type: object
       required: [key, name, category, description, outcome, policy]
@@ -2900,6 +3115,8 @@ components:
           type: string
         reason:
           type: string
+        trigger:
+          $ref: "#/components/schemas/AutomationTrigger"
         status:
           type: string
           enum: [running, completed, partially_completed, failed]

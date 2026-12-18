@@ -50,6 +50,19 @@ type Config struct {
 	SMTP                      SMTPConfig
 	PullThroughCredentials    map[string]UpstreamCredential
 	PullThroughMaxImports     int
+	Automation                AutomationConfig
+}
+
+// AutomationConfig controls Grom's background maintenance. Both jobs are off
+// unless explicitly enabled; repositories must additionally opt into
+// scheduled retention through their policy set.
+type AutomationConfig struct {
+	RetentionEnabled bool
+	GCEnabled        bool
+	RetentionLimit   int
+	WindowStart      string
+	WindowDuration   time.Duration
+	WindowTimezone   string
 }
 
 type UpstreamCredential struct {
@@ -128,6 +141,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	automation, err := automationConfigFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		HTTPAddress:               env("GROM_HTTP_ADDRESS", ":8080"),
 		DatabaseURL:               env("GROM_DATABASE_URL", "sqlite://"+dataDir+"/grom.db"),
@@ -155,6 +172,7 @@ func Load() (Config, error) {
 		SMTP:                      smtp,
 		PullThroughCredentials:    pullThroughCredentials,
 		PullThroughMaxImports:     pullThroughMaxImports,
+		Automation:                automation,
 	}
 	if cfg.BootstrapEmail == "" || cfg.BootstrapUsername == "" || cfg.BootstrapPassword == "" {
 		return Config{}, fmt.Errorf("bootstrap administrator credentials cannot be empty")
@@ -167,6 +185,34 @@ func Load() (Config, error) {
 	}
 	cfg.InsecureHTTP = insecureHTTP
 	return cfg, nil
+}
+
+func automationConfigFromEnv() (AutomationConfig, error) {
+	retention, err := strictBoolEnv("GROM_SCHEDULED_RETENTION_ENABLED", false)
+	if err != nil {
+		return AutomationConfig{}, err
+	}
+	gc, err := strictBoolEnv("GROM_SCHEDULED_GC_ENABLED", false)
+	if err != nil {
+		return AutomationConfig{}, err
+	}
+	limit, err := positiveIntEnv("GROM_SCHEDULED_RETENTION_MAX_DELETIONS", constants.DefaultScheduledRetentionMaxDeletions)
+	if err != nil {
+		return AutomationConfig{}, err
+	}
+	if limit > constants.MaxRetentionScheduleDeletions {
+		return AutomationConfig{}, fmt.Errorf("GROM_SCHEDULED_RETENTION_MAX_DELETIONS must be at most %d", constants.MaxRetentionScheduleDeletions)
+	}
+	duration, err := strictDurationEnv("GROM_MAINTENANCE_WINDOW_DURATION", 2*time.Hour)
+	if err != nil {
+		return AutomationConfig{}, err
+	}
+	return AutomationConfig{
+		RetentionEnabled: retention, GCEnabled: gc, RetentionLimit: limit,
+		WindowStart:    strings.TrimSpace(env("GROM_MAINTENANCE_WINDOW_START", "03:00")),
+		WindowDuration: duration,
+		WindowTimezone: strings.TrimSpace(env("GROM_MAINTENANCE_WINDOW_TIMEZONE", "UTC")),
+	}, nil
 }
 
 func pullThroughCredentialsFromEnv() (map[string]UpstreamCredential, error) {

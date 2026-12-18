@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadAcceptsLocalDevelopmentSecurityDefaults(t *testing.T) {
@@ -375,6 +376,42 @@ func TestLoadPullThroughMaxConcurrentImports(t *testing.T) {
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "positive integer") {
 			t.Fatalf("invalid pull-through import limit %q was accepted: %v", invalid, err)
 		}
+	}
+}
+
+func TestLoadAutomationIsOffByDefaultAndValidated(t *testing.T) {
+	setRequiredEnvironment(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AutomationConfig{RetentionLimit: 100, WindowStart: "03:00", WindowDuration: 2 * time.Hour, WindowTimezone: "UTC"}
+	if cfg.Automation != want {
+		t.Fatalf("default automation = %+v", cfg.Automation)
+	}
+	t.Setenv("GROM_SCHEDULED_RETENTION_ENABLED", "true")
+	t.Setenv("GROM_SCHEDULED_GC_ENABLED", "true")
+	t.Setenv("GROM_SCHEDULED_RETENTION_MAX_DELETIONS", "250")
+	t.Setenv("GROM_MAINTENANCE_WINDOW_START", "04:15")
+	t.Setenv("GROM_MAINTENANCE_WINDOW_DURATION", "90m")
+	t.Setenv("GROM_MAINTENANCE_WINDOW_TIMEZONE", "America/Sao_Paulo")
+	cfg, err = Load()
+	want = AutomationConfig{RetentionEnabled: true, GCEnabled: true, RetentionLimit: 250, WindowStart: "04:15", WindowDuration: 90 * time.Minute, WindowTimezone: "America/Sao_Paulo"}
+	if err != nil || cfg.Automation != want {
+		t.Fatalf("configured automation = %+v, %v", cfg.Automation, err)
+	}
+	for key, invalid := range map[string]string{
+		"GROM_SCHEDULED_RETENTION_ENABLED":       "sometimes",
+		"GROM_SCHEDULED_GC_ENABLED":              "daily",
+		"GROM_SCHEDULED_RETENTION_MAX_DELETIONS": "1001",
+		"GROM_MAINTENANCE_WINDOW_DURATION":       "forever",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, invalid)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%q was accepted", key, invalid)
+			}
+		})
 	}
 }
 
