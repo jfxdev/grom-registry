@@ -17,3 +17,9 @@ GET /api/v1/projects/{project}/repositories added the new `pull_through` enum va
 POST /api/v1/projects/{project}/repositories added the new `pull_through` enum value to the `creationSource` response property for the response status `201`
 GET /api/v1/projects/{project}/repositories/{repositoryId} added the new `pull_through` enum value to the `creationSource` response property for the response status `200`
 GET /api/v1/audit-events added the new `registry.repository_created_from_pull_through` enum value to the `items/items/action` response property for the response status `200`
+GET /api/v1/audit-events added the new `identity.user_system_role_revoked` enum value to the `items/items/action` response property for the response status `200`
+GET /api/v1/audit-events added the new `identity.oidc_identity_linked` enum value to the `items/items/action` response property for the response status `200`
+GET /api/v1/audit-events added the new `identity.oidc_identity_unlinked` enum value to the `items/items/action` response property for the response status `200`
+GET /api/v1/audit-events added the new `identity.oidc_group_mapping_created` enum value to the `items/items/action` response property for the response status `200`
+GET /api/v1/audit-events added the new `identity.oidc_group_mapping_deleted` enum value to the `items/items/action` response property for the response status `200`
+GET /api/v1/audit-events added the new `oidc_group_mapping` enum value to the `items/items/resourceKind` response property for the response status `200`

@@ -54,6 +54,21 @@ type Config struct {
 	PullThroughMaxImports     int
 	Automation                AutomationConfig
 	Metrics                   MetricsConfig
+	OIDC                      OIDCConfig
+}
+
+// OIDCConfig is empty when OpenID Connect sign-in is disabled. Like SMTP, the
+// client secret is deployment configuration only: it is never persisted,
+// logged, returned by the API, or included in backups.
+type OIDCConfig struct {
+	Enabled         bool
+	Issuer          string
+	ClientID        string
+	ClientSecret    string
+	DisplayName     string
+	Scopes          []string
+	GroupsClaim     string
+	AutoCreateUsers bool
 }
 
 // MetricsConfig controls the optional Prometheus listener. It is disabled
@@ -164,6 +179,12 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	allowInsecureOIDCIssuer := deploymentProfile == DeploymentProfileDevelopment ||
+		(deploymentProfile == DeploymentProfilePermissive && allowInsecurePrivateHTTP)
+	oidc, err := oidcConfigFromEnv(allowInsecureOIDCIssuer)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		HTTPAddress:               httpAddress,
 		DatabaseURL:               env("GROM_DATABASE_URL", "sqlite://"+dataDir+"/grom.db"),
@@ -193,6 +214,7 @@ func Load() (Config, error) {
 		PullThroughMaxImports:     pullThroughMaxImports,
 		Automation:                automation,
 		Metrics:                   metrics,
+		OIDC:                      oidc,
 	}
 	if cfg.BootstrapEmail == "" || cfg.BootstrapUsername == "" || cfg.BootstrapPassword == "" {
 		return Config{}, fmt.Errorf("bootstrap administrator credentials cannot be empty")
@@ -303,36 +325,40 @@ func listenPort(address string) (int, error) {
 	return port, nil
 }
 
-// readMetricsTokenFile reads a Docker or Kubernetes secret file. Errors never
+func readMetricsTokenFile(path string) (string, error) {
+	return readSecretFile("GROM_METRICS_AUTH_TOKEN_FILE", path, constants.MaxMetricsAuthTokenLength)
+}
+
+// readSecretFile reads a Docker or Kubernetes secret file. Errors never
 // include the file contents. One trailing line ending is removed because
 // secret files are commonly written with a final newline.
-func readMetricsTokenFile(path string) (string, error) {
+func readSecretFile(name, path string, maxLength int) (string, error) {
 	// Stat before opening: opening a FIFO would block startup until a writer
 	// attached, without ever reaching the regular-file check.
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be opened")
+		return "", fmt.Errorf("%s could not be opened", name)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must be a regular file")
+		return "", fmt.Errorf("%s must be a regular file", name)
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be opened")
+		return "", fmt.Errorf("%s could not be opened", name)
 	}
 	defer func() { _ = file.Close() }()
 	// Re-check the opened file in case the path was replaced after Stat.
 	opened, err := file.Stat()
 	if err != nil || !opened.Mode().IsRegular() {
-		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must be a regular file")
+		return "", fmt.Errorf("%s must be a regular file", name)
 	}
-	content, err := io.ReadAll(io.LimitReader(file, constants.MaxMetricsAuthTokenLength+3))
+	content, err := io.ReadAll(io.LimitReader(file, int64(maxLength)+3))
 	if err != nil {
-		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be read")
+		return "", fmt.Errorf("%s could not be read", name)
 	}
 	token := strings.TrimSuffix(strings.TrimSuffix(string(content), "\n"), "\r")
 	if token == "" {
-		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must not be empty")
+		return "", fmt.Errorf("%s must not be empty", name)
 	}
 	return token, nil
 }
@@ -597,4 +623,84 @@ func isPrivateHTTPHost(host string) bool {
 		return false
 	}
 	return address.IsPrivate() || address.IsLinkLocalUnicast()
+}
+
+func oidcConfigFromEnv(allowInsecureIssuer bool) (OIDCConfig, error) {
+	issuer := strings.TrimSpace(os.Getenv("GROM_OIDC_ISSUER_URL"))
+	clientID := strings.TrimSpace(os.Getenv("GROM_OIDC_CLIENT_ID"))
+	secret := os.Getenv("GROM_OIDC_CLIENT_SECRET")
+	secretFile := strings.TrimSpace(os.Getenv("GROM_OIDC_CLIENT_SECRET_FILE"))
+	displayName := strings.TrimSpace(os.Getenv("GROM_OIDC_DISPLAY_NAME"))
+	scopesRaw := strings.TrimSpace(os.Getenv("GROM_OIDC_SCOPES"))
+	groupsClaim := strings.TrimSpace(os.Getenv("GROM_OIDC_GROUPS_CLAIM"))
+	autoCreateRaw := strings.TrimSpace(os.Getenv("GROM_OIDC_AUTO_CREATE_USERS"))
+	if issuer == "" {
+		if clientID != "" || secret != "" || secretFile != "" || displayName != "" || scopesRaw != "" ||
+			groupsClaim != "" || autoCreateRaw != "" {
+			return OIDCConfig{}, fmt.Errorf("GROM_OIDC_ISSUER_URL is required when OpenID Connect settings are configured")
+		}
+		return OIDCConfig{}, nil
+	}
+	parsed, err := url.Parse(issuer)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_ISSUER_URL must be an absolute URL without credentials, a query, or a fragment")
+	}
+	switch parsed.Scheme {
+	case "https":
+	case "http":
+		if !allowInsecureIssuer {
+			return OIDCConfig{}, fmt.Errorf("GROM_OIDC_ISSUER_URL must use https outside the development profile and opted-in permissive HTTP")
+		}
+	default:
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_ISSUER_URL must use http or https")
+	}
+	if clientID == "" {
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_CLIENT_ID is required when GROM_OIDC_ISSUER_URL is set")
+	}
+	if secret != "" && secretFile != "" {
+		return OIDCConfig{}, fmt.Errorf("configure only one of GROM_OIDC_CLIENT_SECRET and GROM_OIDC_CLIENT_SECRET_FILE")
+	}
+	if secretFile != "" {
+		secret, err = readSecretFile("GROM_OIDC_CLIENT_SECRET_FILE", secretFile, 4096)
+		if err != nil {
+			return OIDCConfig{}, err
+		}
+	}
+	if displayName == "" {
+		displayName = constants.OIDCDefaultName
+	}
+	if len([]rune(displayName)) > constants.MaxOIDCDisplayName || strings.ContainsFunc(displayName, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_DISPLAY_NAME must be at most %d printable characters", constants.MaxOIDCDisplayName)
+	}
+	if scopesRaw == "" {
+		scopesRaw = constants.OIDCDefaultScopes
+	}
+	scopes := strings.Fields(scopesRaw)
+	hasOpenID := false
+	for _, scope := range scopes {
+		if scope == "openid" {
+			hasOpenID = true
+		}
+	}
+	if !hasOpenID {
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_SCOPES must include openid")
+	}
+	if groupsClaim == "" {
+		groupsClaim = constants.OIDCDefaultGroups
+	}
+	if strings.ContainsFunc(groupsClaim, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_GROUPS_CLAIM must be a single claim name")
+	}
+	autoCreate := false
+	switch autoCreateRaw {
+	case "", "false":
+	case "true":
+		autoCreate = true
+	default:
+		return OIDCConfig{}, fmt.Errorf("GROM_OIDC_AUTO_CREATE_USERS must be true or false")
+	}
+	return OIDCConfig{
+		Enabled: true, Issuer: issuer, ClientID: clientID, ClientSecret: secret,
+		DisplayName: displayName, Scopes: scopes, GroupsClaim: groupsClaim, AutoCreateUsers: autoCreate,
+	}, nil
 }

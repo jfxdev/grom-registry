@@ -2,7 +2,9 @@ package bunstore
 
 import (
 	"context"
+	"time"
 
+	"github.com/jfxdev/grom/backend/internal/constants"
 	"github.com/jfxdev/grom/backend/internal/foundation"
 	projectdomain "github.com/jfxdev/grom/backend/internal/projects/domain"
 	"github.com/uptrace/bun"
@@ -59,6 +61,14 @@ func (r *Repository) FindProjectBySlug(ctx context.Context, slug string) (*proje
 	return toProject(model), nil
 }
 
+func (r *Repository) FindProjectByID(ctx context.Context, id foundation.ID) (*projectdomain.Project, error) {
+	model := new(projectModel)
+	if err := r.db.NewSelect().Model(model).Where("id = ?", id.String()).Scan(ctx); err != nil {
+		return nil, err
+	}
+	return toProject(model), nil
+}
+
 func (r *Repository) ListMemberships(ctx context.Context, projectID foundation.ID) ([]projectdomain.Membership, error) {
 	var models []membershipModel
 	if err := r.db.NewSelect().Model(&models).Where("project_id = ?", projectID.String()).
@@ -76,8 +86,89 @@ func (r *Repository) UpsertMembership(ctx context.Context, membership *projectdo
 	model := fromMembership(membership)
 	_, err := r.db.NewInsert().Model(model).
 		On("CONFLICT (project_id, principal_kind, principal_id) DO UPDATE").
-		Set("role = EXCLUDED.role").Exec(ctx)
+		Set("role = EXCLUDED.role").
+		Set("source = EXCLUDED.source").Exec(ctx)
 	return err
+}
+
+func (r *Repository) SyncGroupMemberships(
+	ctx context.Context,
+	principal foundation.PrincipalRef,
+	desired []foundation.ProjectRoleGrant,
+) (foundation.MembershipSyncResult, error) {
+	var result foundation.MembershipSyncResult
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		result = foundation.MembershipSyncResult{}
+		var current []membershipModel
+		if err := tx.NewSelect().Model(&current).
+			Where("principal_kind = ?", principal.Kind).
+			Where("principal_id = ?", principal.ID.String()).
+			Scan(ctx); err != nil {
+			return err
+		}
+		existing := make(map[string]membershipModel, len(current))
+		for _, membership := range current {
+			existing[membership.ProjectID] = membership
+		}
+		wanted := make(map[string]string, len(desired))
+		for _, grant := range desired {
+			wanted[grant.ProjectID.String()] = grant.Role
+		}
+		now := time.Now().UTC()
+		for _, grant := range desired {
+			projectID := grant.ProjectID.String()
+			membership, found := existing[projectID]
+			switch {
+			case !found:
+				exists, err := tx.NewSelect().Model((*projectModel)(nil)).Where("id = ?", projectID).Exists(ctx)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					continue
+				}
+				if _, err := tx.NewInsert().Model(&membershipModel{
+					ProjectID: projectID, PrincipalKind: principal.Kind, PrincipalID: principal.ID.String(),
+					Role: grant.Role, Source: constants.GrantSourceOIDCGroup, CreatedAt: now,
+				}).Exec(ctx); err != nil {
+					return err
+				}
+				result.Granted = append(result.Granted, grant)
+			case membership.Source == constants.GrantSourceOIDCGroup && membership.Role != grant.Role:
+				if _, err := tx.NewUpdate().Model((*membershipModel)(nil)).
+					Set("role = ?", grant.Role).
+					Where("project_id = ?", projectID).
+					Where("principal_kind = ?", principal.Kind).
+					Where("principal_id = ?", principal.ID.String()).
+					Where("source = ?", constants.GrantSourceOIDCGroup).
+					Exec(ctx); err != nil {
+					return err
+				}
+				result.Changed = append(result.Changed, grant)
+			}
+		}
+		for _, membership := range current {
+			if membership.Source != constants.GrantSourceOIDCGroup {
+				continue
+			}
+			if _, keep := wanted[membership.ProjectID]; keep {
+				continue
+			}
+			if _, err := tx.NewDelete().Model((*membershipModel)(nil)).
+				Where("project_id = ?", membership.ProjectID).
+				Where("principal_kind = ?", principal.Kind).
+				Where("principal_id = ?", principal.ID.String()).
+				Where("source = ?", constants.GrantSourceOIDCGroup).
+				Exec(ctx); err != nil {
+				return err
+			}
+			result.Revoked = append(result.Revoked, foundation.ProjectRoleGrant{
+				ProjectID: foundation.ID(membership.ProjectID), Role: membership.Role,
+			})
+		}
+		return nil
+	})
+	return result, err
 }
 
 func (r *Repository) DeleteMembership(ctx context.Context, projectID foundation.ID, principal foundation.PrincipalRef) error {
@@ -118,14 +209,23 @@ func toProject(model *projectModel) *projectdomain.Project {
 func fromMembership(membership *projectdomain.Membership) *membershipModel {
 	return &membershipModel{
 		ProjectID: membership.ProjectID.String(), PrincipalKind: membership.PrincipalKind,
-		PrincipalID: membership.PrincipalID.String(), Role: membership.Role, CreatedAt: membership.CreatedAt,
+		PrincipalID: membership.PrincipalID.String(), Role: membership.Role,
+		Source: membershipSource(membership.Source), CreatedAt: membership.CreatedAt,
 	}
+}
+
+func membershipSource(source string) string {
+	if source == "" {
+		return constants.GrantSourceManual
+	}
+	return source
 }
 
 func toMembership(model *membershipModel) *projectdomain.Membership {
 	return &projectdomain.Membership{
 		ProjectID: foundation.ID(model.ProjectID), PrincipalKind: model.PrincipalKind,
-		PrincipalID: foundation.ID(model.PrincipalID), Role: model.Role, CreatedAt: model.CreatedAt,
+		PrincipalID: foundation.ID(model.PrincipalID), Role: model.Role,
+		Source: membershipSource(model.Source), CreatedAt: model.CreatedAt,
 	}
 }
 

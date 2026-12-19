@@ -11,10 +11,15 @@ type Repository interface {
 	DeleteProject(ctx context.Context, projectID foundation.ID) error
 	ListProjectsForPrincipal(ctx context.Context, principal foundation.PrincipalRef, systemAdmin bool) ([]Project, error)
 	FindProjectBySlug(ctx context.Context, slug string) (*Project, error)
+	FindProjectByID(ctx context.Context, id foundation.ID) (*Project, error)
 	ListMemberships(ctx context.Context, projectID foundation.ID) ([]Membership, error)
 	UpsertMembership(ctx context.Context, membership *Membership) error
 	DeleteMembership(ctx context.Context, projectID foundation.ID, principal foundation.PrincipalRef) error
 	FindMembership(ctx context.Context, projectID foundation.ID, principal foundation.PrincipalRef) (*Membership, error)
+	// SyncGroupMemberships makes the principal's group-granted memberships
+	// equal desired in one transaction. Manual memberships are never changed,
+	// and group-granted ones outside desired are removed.
+	SyncGroupMemberships(ctx context.Context, principal foundation.PrincipalRef, desired []foundation.ProjectRoleGrant) (foundation.MembershipSyncResult, error)
 }
 
 type PagedRepository interface {

@@ -21,6 +21,7 @@ import (
 	"github.com/jfxdev/grom/backend/internal/httpapi"
 	identityapp "github.com/jfxdev/grom/backend/internal/identity/application"
 	identitystore "github.com/jfxdev/grom/backend/internal/identity/infrastructure/persistence/bun"
+	identityoidc "github.com/jfxdev/grom/backend/internal/identity/infrastructure/oidc"
 	identitysmtp "github.com/jfxdev/grom/backend/internal/identity/infrastructure/smtp"
 	"github.com/jfxdev/grom/backend/internal/platform/automation"
 	"github.com/jfxdev/grom/backend/internal/platform/backup"
@@ -276,6 +277,23 @@ func run(logger *slog.Logger) error {
 		Storage:      registryMaintenanceClient,
 		Backup:       backupManager,
 	})
+	var oidcService *identityapp.OIDCService
+	if cfg.OIDC.Enabled {
+		oidcProvider, err := identityoidc.New(identityoidc.Config{
+			Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: cfg.OIDC.ClientSecret,
+			RedirectURL: httpapi.OIDCRedirectURI(cfg.PublicURL), Scopes: cfg.OIDC.Scopes,
+			GroupsClaim: cfg.OIDC.GroupsClaim,
+		})
+		if err != nil {
+			return fmt.Errorf("configure OpenID Connect sign-in: %w", err)
+		}
+		oidcService = identityapp.NewOIDCService(identityService, identityRepository, oidcProvider, projectService, identityapp.OIDCOptions{
+			DisplayName: cfg.OIDC.DisplayName, AutoCreateUsers: cfg.OIDC.AutoCreateUsers,
+			GroupsClaim: cfg.OIDC.GroupsClaim, Scopes: cfg.OIDC.Scopes,
+		})
+		logger.Info("OpenID Connect sign-in is enabled", "issuer", cfg.OIDC.Issuer,
+			"auto_create_users", cfg.OIDC.AutoCreateUsers, "public_client", cfg.OIDC.ClientSecret == "")
+	}
 	apiServer, err := httpapi.New(
 		identityService, auditService, projectService, repositoryService, inventoryService,
 		artifactDeletionService, lifecycleService,
@@ -287,7 +305,7 @@ func run(logger *slog.Logger) error {
 			TrustedProxies: cfg.TrustedProxies, AuthFailureLimit: cfg.AuthFailureLimit,
 			AuthFailureWindow: cfg.AuthFailureWindow, AuthBlockDuration: cfg.AuthBlockDuration,
 		},
-		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector, Metrics: metrics},
+		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector, Metrics: metrics, OIDC: oidcService},
 	)
 	if err != nil {
 		return err

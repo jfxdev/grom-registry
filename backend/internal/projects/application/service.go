@@ -72,7 +72,7 @@ func (s *Service) Create(
 	}
 	membership := &projectdomain.Membership{
 		ProjectID: project.ID, PrincipalKind: actor.Kind, PrincipalID: actor.ID,
-		Role: constants.RoleAdmin, CreatedAt: time.Now().UTC(),
+		Role: constants.RoleAdmin, Source: constants.GrantSourceManual, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.repository.CreateProject(ctx, project, membership); err != nil {
 		return nil, err
@@ -165,8 +165,33 @@ func (s *Service) SetMembership(ctx context.Context, actor foundation.PrincipalR
 	}
 	return s.repository.UpsertMembership(ctx, &projectdomain.Membership{
 		ProjectID: project.ID, PrincipalKind: principal.Kind, PrincipalID: principal.ID,
-		Role: role, CreatedAt: time.Now().UTC(),
+		Role: role, Source: constants.GrantSourceManual, CreatedAt: time.Now().UTC(),
 	})
+}
+
+// FindByID resolves a project by its immutable identifier.
+func (s *Service) FindByID(ctx context.Context, id foundation.ID) (*projectdomain.Project, error) {
+	return s.repository.FindProjectByID(ctx, id)
+}
+
+// SyncGroupMemberships applies the project roles an external group mapping
+// grants to a user. Only memberships the sync itself created are changed or
+// revoked; manual memberships always take precedence. Unknown projects are
+// skipped, so a mapping left behind by a deleted project grants nothing.
+func (s *Service) SyncGroupMemberships(
+	ctx context.Context,
+	principal foundation.PrincipalRef,
+	desired []foundation.ProjectRoleGrant,
+) (foundation.MembershipSyncResult, error) {
+	if principal.Kind != constants.PrincipalUser {
+		return foundation.MembershipSyncResult{}, fmt.Errorf("group memberships apply only to users")
+	}
+	for _, grant := range desired {
+		if grant.Role != constants.RoleReader && grant.Role != constants.RoleWriter && grant.Role != constants.RoleAdmin {
+			return foundation.MembershipSyncResult{}, fmt.Errorf("invalid project role")
+		}
+	}
+	return s.repository.SyncGroupMemberships(ctx, principal, desired)
 }
 
 func (s *Service) DeleteMembership(ctx context.Context, actor foundation.PrincipalRef, systemAdmin bool, slug string, principal foundation.PrincipalRef) error {

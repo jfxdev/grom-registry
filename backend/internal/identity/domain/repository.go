@@ -57,3 +57,31 @@ type PagedRepository interface {
 	ListServiceAccountsPage(ctx context.Context, query, status string, request foundation.PageRequest) (foundation.PageResult[ServiceAccount], error)
 	ListServiceAccountAPITokensPage(ctx context.Context, serviceAccountID foundation.ID, request foundation.PageRequest) (foundation.PageResult[APIToken], error)
 }
+
+// OIDCRepository stores OpenID Connect links, authorization attempts, and
+// group mappings. It is separate from Repository so older test doubles need
+// not implement it.
+type OIDCRepository interface {
+	CreateOIDCLoginAttempt(ctx context.Context, attempt *OIDCLoginAttempt) error
+	// ConsumeOIDCLoginAttempt deletes and returns the attempt with this state
+	// hash. Expired attempts are deleted and reported as sql.ErrNoRows.
+	ConsumeOIDCLoginAttempt(ctx context.Context, stateHash string, now time.Time) (*OIDCLoginAttempt, error)
+
+	FindOIDCIdentity(ctx context.Context, issuer, subject string) (*OIDCIdentity, error)
+	FindOIDCIdentityByUser(ctx context.Context, userID foundation.ID) (*OIDCIdentity, error)
+	ListOIDCIdentities(ctx context.Context, issuer string) ([]OIDCIdentity, error)
+	// LinkOIDCIdentity replaces any existing link of the same user.
+	LinkOIDCIdentity(ctx context.Context, identity *OIDCIdentity) error
+	RecordOIDCSignIn(ctx context.Context, id foundation.ID, groups []string, at time.Time) error
+	DeleteOIDCIdentity(ctx context.Context, userID foundation.ID) error
+
+	ListOIDCGroupMappings(ctx context.Context) ([]OIDCGroupMapping, error)
+	CreateOIDCGroupMapping(ctx context.Context, mapping *OIDCGroupMapping) error
+	DeleteOIDCGroupMapping(ctx context.Context, id foundation.ID) (*OIDCGroupMapping, error)
+	DeleteOIDCGroupMappingsForProject(ctx context.Context, projectID foundation.ID) error
+
+	// SetGroupSystemRole changes an active user's installation role on behalf
+	// of a group sync. It changes nothing when the user holds a manually
+	// assigned role, and refuses to remove the last active administrator.
+	SetGroupSystemRole(ctx context.Context, userID foundation.ID, admin, viewer bool) (bool, error)
+}

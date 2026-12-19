@@ -73,6 +73,7 @@ type Server struct {
 	garbageCollector    *automation.GarbageCollector
 	mcpHandler          http.Handler
 	metrics             *telemetry.Metrics
+	oidc                *identityapp.OIDCService
 }
 
 type currentUserKey struct{}
@@ -93,6 +94,8 @@ type OperationalOptions struct {
 	// Metrics records Prometheus instrumentation; nil disables it. The scrape
 	// endpoint is served by a separate listener, never by this router.
 	Metrics *telemetry.Metrics
+	// OIDC enables OpenID Connect sign-in and group mappings; nil disables it.
+	OIDC *identityapp.OIDCService
 }
 
 func New(
@@ -146,6 +149,7 @@ func New(
 		automation:          operationalOptions.Automation,
 		garbageCollector:    operationalOptions.GarbageCollector,
 		metrics:             operationalOptions.Metrics,
+		oidc:                operationalOptions.OIDC,
 	}
 	if server.maintenance == nil {
 		server.maintenance = maintenance.New()
@@ -178,6 +182,8 @@ func (s *Server) routes() chi.Router {
 	})
 	router.Get("/api/v1/deployment", s.getDeployment)
 	router.Get("/auth/token", s.exchangeRegistryToken)
+	router.Get(constants.OIDCLoginPath, s.startOIDCLogin)
+	router.Get(constants.OIDCCallbackPath, s.completeOIDCLogin)
 	router.With(s.requireAPITokenBearer).Handle(constants.MCPPath, s.mcpHandler)
 	registryGateway := s.metrics.InstrumentRegistry(s.gateway, s.registryMetricsProject)
 	router.Handle("/v2/", registryGateway)
@@ -208,6 +214,13 @@ func (s *Server) routes() chi.Router {
 			protected.Get("/me/registry-tokens", s.listViewerRegistryTokens)
 			protected.Post("/me/registry-tokens", s.createViewerRegistryToken)
 			protected.Delete("/me/registry-tokens/{tokenId}", s.revokeViewerRegistryToken)
+			protected.Get("/me/oidc-identity", s.getCurrentUserOIDCIdentity)
+			protected.Delete("/me/oidc-identity", s.unlinkCurrentUserOIDCIdentity)
+			protected.Post("/me/oidc-identity/link", s.startCurrentUserOIDCLink)
+			protected.Get("/settings/oidc", s.getOIDCSettings)
+			protected.Get("/settings/oidc/group-mappings", s.listOIDCGroupMappings)
+			protected.Post("/settings/oidc/group-mappings", s.createOIDCGroupMapping)
+			protected.Delete("/settings/oidc/group-mappings/{mappingId}", s.deleteOIDCGroupMapping)
 			protected.Get("/users", s.listUsers)
 			protected.Post("/users", s.createUser)
 			protected.Delete("/users/{id}", s.deleteUser)
@@ -433,10 +446,14 @@ func (s *Server) currentUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getDeployment(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"profile":      s.deploymentProfile,
 		"insecureHttp": s.insecureHTTP,
-	})
+	}
+	if s.oidc != nil {
+		response["oidc"] = map[string]string{"displayName": s.oidc.DisplayName()}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) getInstallationStatus(w http.ResponseWriter, r *http.Request) {
@@ -1286,6 +1303,12 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 	default:
 		_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditProjectDeleted, constants.AuditResourceProject, project.ID, map[string]any{"slug": project.Slug})
+		if s.oidc != nil {
+			if err := s.oidc.DeleteGroupMappingsForProject(r.Context(), project.ID); err != nil {
+				// Sync skips unknown projects, so a leftover mapping grants nothing.
+				s.logger.Error("remove group mappings of a deleted project", "error", err)
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -1297,6 +1320,7 @@ type membershipResponse struct {
 	PrincipalName   string        `json:"principalName"`
 	PrincipalDetail string        `json:"principalDetail"`
 	Role            string        `json:"role"`
+	Source          string        `json:"source"`
 	CreatedAt       time.Time     `json:"createdAt"`
 }
 
@@ -1395,7 +1419,8 @@ func (s *Server) listMemberships(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Items = append(response.Items, membershipResponse{
 			ProjectID: membership.ProjectID, PrincipalKind: membership.PrincipalKind, PrincipalID: membership.PrincipalID,
-			PrincipalName: identity.name, PrincipalDetail: identity.detail, Role: membership.Role, CreatedAt: membership.CreatedAt,
+			PrincipalName: identity.name, PrincipalDetail: identity.detail, Role: membership.Role,
+			Source: membership.Source, CreatedAt: membership.CreatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -2191,7 +2216,8 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 func (s *Server) viewerReadOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := userFromContext(r.Context())
-		viewerOwnCredentialAction := r.URL.Path == "/api/v1/me/password" || strings.HasPrefix(r.URL.Path, "/api/v1/me/registry-tokens")
+		viewerOwnCredentialAction := r.URL.Path == "/api/v1/me/password" || strings.HasPrefix(r.URL.Path, "/api/v1/me/registry-tokens") ||
+			r.URL.Path == "/api/v1/me/oidc-identity" || r.URL.Path == "/api/v1/me/oidc-identity/link"
 		if user != nil && user.SystemViewer && r.Method != http.MethodGet && r.Method != http.MethodHead && !viewerOwnCredentialAction {
 			writeError(w, r, http.StatusForbidden, "forbidden", "Installation viewer accounts have read-only access")
 			return
@@ -2281,6 +2307,11 @@ func requiresQuiescenceTracking(r *http.Request) bool {
 			segments[4] != "" && segments[6] != "" {
 			return false
 		}
+	}
+	// OpenID Connect sign-in writes attempts, links, sessions, roles, and
+	// memberships from GET navigations, so it is drained like a mutation.
+	if normalizedPath == constants.OIDCLoginPath || normalizedPath == constants.OIDCCallbackPath {
+		return true
 	}
 	if normalizedPath == "/auth/token" || normalizedPath == constants.MCPPath || normalizedPath == "/v2" ||
 		strings.HasPrefix(normalizedPath, "/v2/") {

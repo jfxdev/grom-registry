@@ -12,6 +12,10 @@ var (
 	ErrServiceAccountAccessKeyLimit     = errors.New("a service account can have at most three active access keys")
 	ErrUsernameAlreadyExists            = errors.New("username is already in use")
 	ErrEmailAlreadyExists               = errors.New("email is already in use")
+	ErrOIDCIdentityTaken                = errors.New("the provider account is linked to another user")
+	ErrOIDCGroupMappingExists           = errors.New("the group already has a mapping for this target")
+	ErrOIDCGroupMappingLimit            = errors.New("the group mapping limit has been reached")
+	ErrLastActiveAdministrator          = errors.New("the last active administrator cannot lose the administrator role")
 )
 
 type User struct {
@@ -21,8 +25,18 @@ type User struct {
 	PasswordHash string        `json:"-"`
 	SystemAdmin  bool          `json:"systemAdmin"`
 	SystemViewer bool          `json:"systemViewer"`
-	CreatedAt    time.Time     `json:"createdAt"`
-	DisabledAt   *time.Time    `json:"disabledAt,omitempty"`
+	// SystemRoleSource records whether an installation role was set manually
+	// or by an OpenID Connect group mapping; group syncs never change a
+	// manually assigned role.
+	SystemRoleSource string     `json:"-"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	DisabledAt       *time.Time `json:"disabledAt,omitempty"`
+}
+
+// HasPassword reports whether the user can sign in with a web password.
+// Accounts created by OpenID Connect have none until a reset sets one.
+func (u User) HasPassword() bool {
+	return u.PasswordHash != ""
 }
 
 type ServiceAccount struct {
@@ -88,3 +102,42 @@ const (
 	PasswordResetPurposeRegistration  PasswordResetPurpose = "registration"
 	PasswordResetPurposePasswordReset PasswordResetPurpose = "password_reset"
 )
+
+// OIDCIdentity links one user to one subject of the configured OpenID
+// Connect issuer. LastGroups keeps the groups seen at the last sign-in so a
+// mapping change can be applied without waiting for the next sign-in.
+type OIDCIdentity struct {
+	ID          foundation.ID
+	UserID      foundation.ID
+	Issuer      string
+	Subject     string
+	LastGroups  []string
+	LinkedAt    time.Time
+	LastLoginAt *time.Time
+}
+
+// OIDCLoginAttempt is a single-use, short-lived authorization request. Only
+// hashes of the state and of the browser binding secret are stored.
+type OIDCLoginAttempt struct {
+	ID           foundation.ID
+	StateHash    string
+	BrowserHash  string
+	Nonce        string
+	CodeVerifier string
+	RedirectPath string
+	Intent       string
+	UserID       foundation.ID
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+}
+
+// OIDCGroupMapping grants an installation role or a project role to every
+// user whose OpenID Connect groups contain Group.
+type OIDCGroupMapping struct {
+	ID          foundation.ID
+	Group       string
+	Target      string
+	ProjectID   foundation.ID
+	ProjectRole string
+	CreatedAt   time.Time
+}

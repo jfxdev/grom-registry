@@ -204,6 +204,7 @@ const (
 	ReasonMissingCredentials = "missing_credentials"
 	ReasonInvalidCredentials = "invalid_credentials"
 	ReasonMetadataOnlyKey    = "metadata_only_key"
+	ReasonOIDCRejected       = "oidc_rejected"
 
 	LimiterLogin    = "login"
 	LimiterRegistry = "registry"
@@ -215,7 +216,7 @@ func (m *Metrics) AuthFailure(channel, reason string) {
 	}
 	m.authFailures.WithLabelValues(
 		oneOf(channel, ChannelWeb, ChannelRegistry, ChannelMCP),
-		oneOf(reason, ReasonMissingCredentials, ReasonInvalidCredentials, ReasonMetadataOnlyKey),
+		oneOf(reason, ReasonMissingCredentials, ReasonInvalidCredentials, ReasonMetadataOnlyKey, ReasonOIDCRejected),
 	).Inc()
 }
 

@@ -23,5 +23,6 @@ type membershipModel struct {
 	PrincipalKind string    `bun:"principal_kind,pk"`
 	PrincipalID   string    `bun:"principal_id,pk"`
 	Role          string    `bun:"role,notnull"`
+	Source        string    `bun:"source,notnull"`
 	CreatedAt     time.Time `bun:"created_at,notnull"`
 }

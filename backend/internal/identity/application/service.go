@@ -83,33 +83,44 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, username, plaintext
 func (s *Service) Login(ctx context.Context, email, plaintext string) (string, *identity.User, error) {
 	user, lookupErr := s.repository.FindUserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
 	passwordHash := dummyPasswordHash
-	if lookupErr == nil && user != nil {
+	if lookupErr == nil && user != nil && user.HasPassword() {
 		passwordHash = user.PasswordHash
 	}
+	// An account created by OpenID Connect has no web password; it still pays
+	// for a full verification so its timing matches a wrong password.
 	passwordMatches := password.Verify(passwordHash, plaintext)
-	if lookupErr != nil || user == nil || !passwordMatches {
+	if lookupErr != nil || user == nil || !user.HasPassword() || !passwordMatches {
 		return "", nil, ErrUnauthenticated
 	}
-	publicID, err := randomString(12)
+	raw, err := s.issueSession(ctx, user)
 	if err != nil {
 		return "", nil, err
+	}
+	return raw, user, nil
+}
+
+// issueSession creates a server-side web session and returns its cookie value.
+func (s *Service) issueSession(ctx context.Context, user *identity.User) (string, error) {
+	publicID, err := randomString(12)
+	if err != nil {
+		return "", err
 	}
 	secret, err := randomString(32)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	hash, err := password.Hash(secret)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	session := &identity.Session{
 		ID: foundation.NewID(), PublicID: publicID, UserID: user.ID,
 		SecretHash: hash, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(s.sessionTTL),
 	}
 	if err := s.repository.CreateSession(ctx, session); err != nil {
-		return "", nil, err
+		return "", err
 	}
-	return "grms_" + publicID + "_" + secret, user, nil
+	return "grms_" + publicID + "_" + secret, nil
 }
 
 func (s *Service) AuthenticateSession(ctx context.Context, raw string) (*identity.User, error) {
