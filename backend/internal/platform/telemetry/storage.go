@@ -106,12 +106,15 @@ func (m *measurement) Collect(metrics chan<- prometheus.Metric) {
 }
 
 // StorageSources configures the background storage refresh. Physical and
-// Accounted may each be nil when that source is unavailable. Busy reports
-// whether backup or garbage-collection maintenance holds the installation.
+// Accounted may each be nil when that source is unavailable. Admit takes a
+// maintenance admission, like a request, and reports false while backup or
+// garbage collection holds the installation; the refresh keeps it until both
+// measurements finish, so maintenance waits for the refresh to drain instead
+// of overlapping it.
 type StorageSources struct {
 	Physical  func(context.Context) (int64, error)
 	Accounted func(context.Context) (map[string]int64, error)
-	Busy      func() bool
+	Admit     func() (release func(), admitted bool)
 	Interval  time.Duration
 	Logger    *slog.Logger
 }
@@ -148,12 +151,16 @@ func (m *Metrics) RunStorageRefresh(ctx context.Context, sources StorageSources)
 
 // refreshStorage reports whether every configured source was measured.
 func (m *Metrics) refreshStorage(ctx context.Context, sources StorageSources, logger *slog.Logger) bool {
-	if sources.Busy != nil && sources.Busy() {
-		m.storage.refreshSkipped.Inc()
-		return false
+	if sources.Admit != nil {
+		release, admitted := sources.Admit()
+		if !admitted {
+			m.storage.refreshSkipped.Inc()
+			return false
+		}
+		defer release()
 	}
 	complete := true
-	measureCtx, cancel := context.WithTimeout(ctx, sources.Interval)
+	measureCtx, cancel := context.WithTimeout(ctx, min(sources.Interval, constants.MetricsStorageMeasureTimeout))
 	defer cancel()
 	if sources.Physical != nil {
 		bytes, err := sources.Physical(measureCtx)

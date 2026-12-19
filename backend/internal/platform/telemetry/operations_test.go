@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jfxdev/grom/backend/internal/constants"
+	"github.com/jfxdev/grom/backend/internal/platform/maintenance"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -105,7 +106,7 @@ func TestManifestRequestsCountOnlyArtifactLevelPullsAndPushes(t *testing.T) {
 	handler := metrics.InstrumentRegistry(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusCreated)
-	}), func(*http.Request, string) string { return "team" })
+	}), func(*http.Request, string, time.Time) string { return "team" })
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/v2/team/app/manifests/latest"},
 		{http.MethodHead, "/v2/team/app/manifests/latest"},
@@ -137,13 +138,13 @@ func TestStorageMeasurementsAreAbsentUntilMeasured(t *testing.T) {
 func TestStorageRefreshMeasuresSkipsAndCountsFailures(t *testing.T) {
 	metrics := New("test")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	var busy atomic.Bool
+	gate := maintenance.New()
 	sources := StorageSources{
 		Physical: func(context.Context) (int64, error) { return 4096, nil },
 		Accounted: func(context.Context) (map[string]int64, error) {
 			return map[string]int64{"alpha": 100, "beta": 50}, nil
 		},
-		Busy:     busy.Load,
+		Admit:    gate.Enter,
 		Interval: time.Minute,
 		Logger:   logger,
 	}
@@ -161,14 +162,17 @@ func TestStorageRefreshMeasuresSkipsAndCountsFailures(t *testing.T) {
 		}
 	}
 
-	busy.Store(true)
+	endMaintenance, err := gate.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	sources.Accounted = func(context.Context) (map[string]int64, error) { return map[string]int64{"alpha": 1}, nil }
 	metrics.refreshStorage(context.Background(), sources, logger)
 	if got := testutil.ToFloat64(metrics.storage.refreshSkipped); got != 1 {
 		t.Fatalf("expected one skipped refresh during maintenance, got %v", got)
 	}
 
-	busy.Store(false)
+	endMaintenance()
 	sources.Physical = func(context.Context) (int64, error) { return 0, errors.New("walk failed: /var/lib/registry") }
 	if metrics.refreshStorage(context.Background(), sources, logger) {
 		t.Fatal("a refresh with a failed source must report failure so it is retried sooner")
@@ -230,5 +234,54 @@ func TestRunStorageRefreshStopsWithContext(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected an immediate measurement, got %d", calls.Load())
+	}
+}
+
+// Maintenance that starts while a refresh is measuring must wait for it to
+// finish, exactly as it drains an in-flight request.
+func TestStorageRefreshHoldsMaintenanceAdmissionWhileMeasuring(t *testing.T) {
+	metrics := New("test")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	gate := maintenance.New()
+	measuring := make(chan struct{})
+	finish := make(chan struct{})
+	sources := StorageSources{
+		Physical: func(context.Context) (int64, error) {
+			close(measuring)
+			<-finish
+			return 1, nil
+		},
+		Admit:    gate.Enter,
+		Interval: time.Minute,
+		Logger:   logger,
+	}
+	refreshed := make(chan bool, 1)
+	go func() { refreshed <- metrics.refreshStorage(context.Background(), sources, logger) }()
+	<-measuring
+
+	began := make(chan func(), 1)
+	go func() {
+		end, err := gate.Begin(context.Background())
+		if err != nil {
+			t.Errorf("begin maintenance: %v", err)
+		}
+		began <- end
+	}()
+	select {
+	case <-began:
+		t.Fatal("maintenance began while storage was being measured")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(finish)
+	if !<-refreshed {
+		t.Fatal("expected the refresh to succeed")
+	}
+	select {
+	case end := <-began:
+		if end != nil {
+			end()
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("maintenance never began after the refresh finished")
 	}
 }

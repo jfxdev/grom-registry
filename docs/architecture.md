@@ -58,9 +58,13 @@ The `/v2/*` instrumentation wraps the gateway inside `maintenanceGate`. It
 counts bytes as they pass through the request and response streams. It
 forwards flushes and exposes `Unwrap`, so the reverse proxy's immediate flush
 still works. It records only after the request completes and never delays
-the start of a transfer. Only after completion does it attribute the request
-to a project, through `TokenService.GrantedProject`, which verifies the bearer
-JWT and requires a grant for that exact repository. Arbitrary paths therefore
+the start of a transfer. Recording is deferred, so a transfer that the reverse
+proxy aborts with `http.ErrAbortHandler` is still counted, as `canceled`, and
+the panic keeps propagating. Only after completion does it attribute the
+request to a project, through `TokenService.GrantedProject`. That method
+verifies the bearer JWT as of the request's start time and requires a grant for
+that exact repository. A transfer that outlives the token keeps its
+attribution. Arbitrary paths therefore
 never become labels, and at most 1,000 distinct project labels exist per
 process.
 
@@ -78,16 +82,24 @@ Storage gauges come from `telemetry.RunStorageRefresh`, a goroutine started in
 `cmd/grom`. It runs every `GROM_METRICS_STORAGE_INTERVAL` (default 15 minutes,
 minimum one minute). Physical usage comes from the registry maintenance agent.
 Accounted usage is read from the stored per-project snapshots through the
-Projects and Registry application services. A refresh is skipped while
-`MaintenanceController.Active` reports a backup or garbage collection. After a
-failure or skip, the next attempt comes within a minute. A completed garbage
+Projects and Registry application services. Only `ready` snapshots are
+exported; an `unavailable` read fails the refresh. Each refresh takes a
+maintenance admission through `maintenance.Controller.Enter`, like a request,
+and holds it until both measurements finish. It is skipped while a backup or
+garbage collection is active, and maintenance that starts meanwhile drains it.
+A refresh is limited to one minute (`MetricsStorageMeasureTimeout`), well
+inside the two-minute drain. The agent stops its walk when the request is
+canceled. After a failure or skip, the next attempt comes within a minute. A completed garbage
 collection also updates the physical value. Gauges are not emitted until they
 have been measured.
 
 A scrape reads only memory. Database pool statistics come from `sql.DBStats`,
 and the migration state is read once after startup migrations. When
-`GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE` is set, the
-handler compares the bearer token's SHA-256 digest in constant time. The
+`GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE` is set,
+configuration loading keeps only the token's SHA-256 digest. The handler
+compares the presented token's digest with it in constant time. The token file
+must be a regular file and is checked before it is opened, so a FIFO cannot
+block startup. The
 `strict` profile requires a token.
 
 ## Domain boundaries

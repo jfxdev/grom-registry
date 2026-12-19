@@ -2261,12 +2261,12 @@ func (s *Server) recordAuthenticationFailure(
 // registryMetricsProject attributes a completed /v2 request to a project only
 // when its bearer token is a verified Grom grant for that repository, so
 // arbitrary request paths never become metric labels.
-func (s *Server) registryMetricsProject(r *http.Request, repository string) string {
+func (s *Server) registryMetricsProject(r *http.Request, repository string, started time.Time) string {
 	rawToken, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || s.registryTokens == nil {
 		return ""
 	}
-	return s.registryTokens.GrantedProject(rawToken, repository)
+	return s.registryTokens.GrantedProject(rawToken, repository, started)
 }
 
 func requiresQuiescenceTracking(r *http.Request) bool {

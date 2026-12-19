@@ -11,20 +11,20 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Handler serves only GET and HEAD on constants.MetricsPath. When authToken is
-// non-empty every scrape must present it as "Authorization: Bearer <token>".
-// The token is kept only as a SHA-256 digest and compared in constant time, so
-// neither its value nor its length is observable.
-func (m *Metrics) Handler(authToken string) http.Handler {
+// Handler serves only GET and HEAD on constants.MetricsPath. When
+// authTokenDigest is non-empty every scrape must present a bearer token whose
+// SHA-256 digest matches it. Comparing digests in constant time keeps both the
+// token's value and its length unobservable, and the plaintext never reaches
+// this package. A digest of the wrong length rejects every scrape.
+func (m *Metrics) Handler(authTokenDigest []byte) http.Handler {
 	exposition := promhttp.HandlerFor(m.Gatherer(), promhttp.HandlerOpts{
 		ErrorHandling:       promhttp.ContinueOnError,
 		MaxRequestsInFlight: constants.MetricsMaxScrapes,
 		Timeout:             constants.MetricsScrapeTimeoutSec * time.Second,
 	})
 	var expected []byte
-	if authToken != "" {
-		digest := sha256.Sum256([]byte(authToken))
-		expected = digest[:]
+	if len(authTokenDigest) > 0 {
+		expected = append([]byte(nil), authTokenDigest...)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

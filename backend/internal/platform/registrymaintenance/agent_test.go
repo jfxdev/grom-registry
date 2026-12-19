@@ -201,6 +201,20 @@ func TestDirectoryBytesRejectsMissingRoot(t *testing.T) {
 	}
 }
 
+// A canceled storage request must stop the walk, so a measurement never
+// outlives the maintenance admission Grom holds for it.
+func TestDirectoryBytesStopsWhenCanceled(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "blob"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := directoryBytesContext(ctx, root); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected a canceled walk, got %v", err)
+	}
+}
+
 func TestCollectorUsesOwnedStopContextAndRestartsAfterStopError(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "registry")

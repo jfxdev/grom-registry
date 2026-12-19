@@ -267,17 +267,21 @@ filesystem paths, certificates, private keys, credentials, and raw dependency
 errors are never returned.
 
 The optional Prometheus listener has no principal and no role. It is reachable
-only on the dedicated metrics address, never through the public listener. It
-is protected by the network and, when configured, by a static bearer token
-from `GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE`. The `strict`
-profile requires that token. The token is deployment configuration: it is not
-an access key, it is not stored in the database or backups, it never
-authenticates `/api/v1`, `/auth/token`, `/v2`, or `/mcp`, and it is never
-logged. Metrics expose project slugs, aggregate counts, and per-project
+only on the dedicated metrics address, never through the public listener.
+Grom does not restrict who can reach that address: operators must keep it on
+a private network. A static bearer token from `GROM_METRICS_AUTH_TOKEN` or
+`GROM_METRICS_AUTH_TOKEN_FILE` is required by the `strict` profile and optional
+in the others, where an unset token leaves scrapes unauthenticated. The token
+is deployment configuration: it is not an access key, it is not stored in the
+database or backups, it never authenticates `/api/v1`, `/auth/token`, `/v2`, or
+`/mcp`, and it is never logged. After validation Grom keeps only its SHA-256
+digest. Metrics expose project slugs, aggregate counts, and per-project
 accounted storage. They never expose usernames, credentials, tags, digests, or
-client addresses. The storage gauges list every project with a measured
-snapshot, including projects a given operator could not see in the UI. Anyone
-who can scrape the listener can therefore read every project's name and size.
+client addresses. The storage gauges cover projects with a ready usage
+snapshot, including projects a given operator could not see in the UI. Up to
+1,000 of the largest are listed individually and the rest are summed under
+`_other`. Anyone who can scrape the listener can therefore read those
+projects' names and sizes.
 
 ## Implementation reference
 

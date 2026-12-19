@@ -121,7 +121,7 @@ func (stack *metricsTestStack) serve(request *http.Request, remoteAddress string
 func (stack *metricsTestStack) scrape(t *testing.T) string {
 	t.Helper()
 	response := httptest.NewRecorder()
-	stack.metrics.Handler("").ServeHTTP(response, httptest.NewRequest(http.MethodGet, constants.MetricsPath, nil))
+	stack.metrics.Handler(nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, constants.MetricsPath, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("scrape failed with %d", response.Code)
 	}

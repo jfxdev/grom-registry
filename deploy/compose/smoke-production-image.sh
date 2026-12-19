@@ -83,8 +83,21 @@ if compose exec -T grom wget -q -O /dev/null "http://127.0.0.1:9464/metrics" >/d
   exit 1
 fi
 
-metrics_body="$(compose exec -T grom wget -q -O - \
-  --header "Authorization: Bearer ${metrics_token}" "http://127.0.0.1:9464/metrics")"
+scrape_metrics() {
+  compose exec -T grom wget -q -O - \
+    --header "Authorization: Bearer ${metrics_token}" "http://127.0.0.1:9464/metrics"
+}
+
+# Readiness does not wait for the background storage refresh, so poll until
+# its first measurement is exposed.
+metrics_body=""
+for _ in $(seq 1 45); do
+  metrics_body="$(scrape_metrics)"
+  if grep --quiet '^grom_storage_accounted_measured_timestamp_seconds' <<<"${metrics_body}"; then
+    break
+  fi
+  sleep 2
+done
 for metric in grom_build_info grom_database_info grom_database_migrations_applied go_sql_open_connections \
   grom_storage_accounted_measured_timestamp_seconds grom_pull_through_imports_in_flight; do
   if ! grep --quiet "^${metric}" <<<"${metrics_body}"; then

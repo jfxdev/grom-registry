@@ -69,10 +69,12 @@ func (l *authenticationFailureLimiter) failure(key string, now time.Time) bool {
 	defer l.mu.Unlock()
 
 	entry, exists := l.entries[key]
+	wasBlocked := exists && now.Before(entry.blockedUntil)
 	if !exists || now.Sub(entry.windowStarted) >= l.failureWindow {
-		entry = authenticationFailure{windowStarted: now}
+		// A failure from a request admitted before the block can arrive after
+		// the window; starting a new window must not lift an active block.
+		entry = authenticationFailure{windowStarted: now, blockedUntil: entry.blockedUntil}
 	}
-	wasBlocked := now.Before(entry.blockedUntil)
 	entry.failures++
 	entry.lastSeen = now
 	if entry.failures >= l.failureLimit {

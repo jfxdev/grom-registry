@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,13 @@ import (
 )
 
 const testMetricsToken = "metrics-scrape-token-0123456789abcdef"
+
+// hasTestTokenDigest reports whether the configuration holds the digest of
+// testMetricsToken. The plaintext is never kept in the configuration.
+func hasTestTokenDigest(metrics MetricsConfig) bool {
+	digest := sha256.Sum256([]byte(testMetricsToken))
+	return bytes.Equal(metrics.AuthTokenDigest, digest[:])
+}
 
 func setStrictEnvironment(t *testing.T) {
 	t.Helper()
@@ -25,7 +34,7 @@ func TestLoadMetricsAreDisabledByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Metrics != (MetricsConfig{}) {
+	if cfg.Metrics.Enabled || cfg.Metrics.Address != "" || cfg.Metrics.AuthTokenDigest != nil || cfg.Metrics.StorageInterval != 0 {
 		t.Fatalf("expected metrics to be disabled by default, got %+v", cfg.Metrics)
 	}
 }
@@ -39,10 +48,10 @@ func TestLoadMetricsWithInlineToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Metrics.Enabled || cfg.Metrics.Address != ":9464" || cfg.Metrics.AuthToken != testMetricsToken ||
+	if !cfg.Metrics.Enabled || cfg.Metrics.Address != ":9464" || !hasTestTokenDigest(cfg.Metrics) ||
 		cfg.Metrics.StorageInterval != 15*time.Minute {
 		t.Fatalf("unexpected metrics configuration: enabled=%t address=%q tokenSet=%t",
-			cfg.Metrics.Enabled, cfg.Metrics.Address, cfg.Metrics.AuthToken != "")
+			cfg.Metrics.Enabled, cfg.Metrics.Address, cfg.Metrics.AuthTokenDigest != nil)
 	}
 }
 
@@ -80,9 +89,9 @@ func TestLoadMetricsTokenFromFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Metrics.AuthToken != testMetricsToken || cfg.Metrics.Address != "127.0.0.1:9100" {
+			if !hasTestTokenDigest(cfg.Metrics) || cfg.Metrics.Address != "127.0.0.1:9100" {
 				t.Fatalf("unexpected metrics configuration: address=%q tokenMatches=%t",
-					cfg.Metrics.Address, cfg.Metrics.AuthToken == testMetricsToken)
+					cfg.Metrics.Address, hasTestTokenDigest(cfg.Metrics))
 			}
 		})
 	}
@@ -96,7 +105,7 @@ func TestLoadMetricsWithoutTokenOutsideStrictProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Metrics.Enabled || cfg.Metrics.AuthToken != "" {
+	if !cfg.Metrics.Enabled || cfg.Metrics.AuthTokenDigest != nil {
 		t.Fatalf("expected unauthenticated development metrics, got enabled=%t", cfg.Metrics.Enabled)
 	}
 }

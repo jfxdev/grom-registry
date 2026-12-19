@@ -450,21 +450,25 @@ Storage gauges come from a background refresh every
 the registry maintenance agent and is also updated after each completed
 garbage collection. Without the agent it is never emitted. A gauge stays absent
 until its first successful measurement, so alert on the `*_measured_timestamp_seconds`
-age rather than on a zero value. Refreshes are skipped while a backup or
-garbage collection is running. After a failure or skip, the next attempt comes
-within a minute. Projects whose usage snapshot is still pending are omitted.
-At most 1,000 projects get their own `grom_storage_accounted_bytes` series,
-ranked by size; the rest are summed under `_other`.
+age rather than on a zero value. A refresh is skipped while a backup or
+garbage collection is running. A backup or collection that starts during a
+refresh waits for it, and a refresh is limited to one minute. After a
+failure or skip, the next attempt comes within a minute. Only projects whose
+usage snapshot is `ready` are reported. Pending or stale snapshots are
+omitted, and an unavailable read fails the refresh and keeps the previous
+values. At most 1,000 projects get their own `grom_storage_accounted_bytes`
+series, ranked by size; the rest are summed under `_other`.
 
 Labels are bounded. On request metrics, `project` is set only when the
-request's bearer token is a verified Grom grant for that repository, and stays
-empty otherwise. After 1,000 distinct projects, further ones share `_other`.
+request's bearer token was a verified Grom grant for that repository when the
+request started, and stays empty otherwise. After 1,000 distinct projects, further ones share `_other`.
 On `grom_storage_accounted_bytes`, `project` is an existing project's slug. No label carries a tag, digest,
 token, username, client address, or request path. The project label does reveal
 project names to anyone who can scrape, so protect the listener accordingly.
 A scrape reads only in-memory state and never queries the database, Distribution,
 or storage. The instrumentation counts bytes as they stream and never buffers or
-delays uploads and downloads.
+delays uploads and downloads. A transfer aborted mid-stream is counted as
+`canceled`.
 
 ### Releases and upgrades
 

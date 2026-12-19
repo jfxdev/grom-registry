@@ -202,7 +202,9 @@ only by the dedicated listener in `cmd/grom` (`GROM_METRICS_ENABLED`,
 `GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE` (never both) sets a
 static scrape bearer token. The `strict` profile must refuse metrics without
 one, and the other metrics variables are rejected while metrics are disabled.
-Keep only the token's SHA-256 digest in memory and compare it in constant time.
+Keep only the token's SHA-256 digest, from configuration onward
+(`MetricsConfig.AuthTokenDigest`), and compare it in constant time. Stat the
+token file and reject non-regular files before opening it.
 Never log it, return it, persist it, or include it in backups. Never put file
 contents in configuration errors. Keep label values bounded: closed enums
 normalised in the telemetry package. On request metrics, a `project` label
@@ -214,10 +216,16 @@ token, username, address, or path labels. A scrape must not query the
 database, Distribution, or storage. Read migration state once at startup and
 pool state from `sql.DBStats`. Storage gauges come only from the background
 `RunStorageRefresh` (`GROM_METRICS_STORAGE_INTERVAL`, at least one minute). It
-must skip while backup or garbage-collection maintenance is active. It must not
-emit a gauge before its first successful measurement: never report an
-unmeasured value as zero. The `/v2` instrumentation stays inside
-`maintenanceGate`, records only after the request completes, counts bytes
+must hold a `maintenance.Controller.Enter` admission for the whole
+measurement, so backup and garbage collection drain it rather than overlap
+it. It is skipped when admission is refused. It must stay bounded by
+`MetricsStorageMeasureTimeout`, below the two-minute drain. It must not emit a
+gauge before its first successful measurement: never report an unmeasured
+value as zero. Export only `ready` accounted snapshots and fail the refresh on
+an `unavailable` read. The `/v2` instrumentation stays inside
+`maintenanceGate`, records only after the request completes (in a `defer`, so
+an `http.ErrAbortHandler` abort is counted as `canceled` and still re-panics),
+attributes with the token as of the request's start time, counts bytes
 without buffering, and keeps `Flush` and `Unwrap` on its response writer. A
 streaming test guards this. Domain and application packages must not import
 Prometheus; they report through optional callbacks or narrow interfaces such

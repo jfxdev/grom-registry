@@ -83,7 +83,7 @@ func run(logger *slog.Logger) error {
 		metrics = telemetry.New(version)
 		migrationState := database.Inspect(ctx, db, databaseKind).Migration
 		metrics.RegisterDatabase(db.DB, string(databaseKind), migrationState.AppliedVersion, migrationState.AppliedCount)
-		if cfg.Metrics.AuthToken == "" {
+		if cfg.Metrics.AuthTokenDigest == nil {
 			logger.Warn(
 				"metrics endpoint has no bearer token; restrict network access to it or set GROM_METRICS_AUTH_TOKEN",
 				"deployment_profile", cfg.DeploymentProfile, "metrics_address", cfg.Metrics.Address,
@@ -301,7 +301,7 @@ func run(logger *slog.Logger) error {
 	var metricsServer *http.Server
 	if metrics != nil {
 		metricsServer = &http.Server{
-			Addr: cfg.Metrics.Address, Handler: metrics.Handler(cfg.Metrics.AuthToken),
+			Addr: cfg.Metrics.Address, Handler: metrics.Handler(cfg.Metrics.AuthTokenDigest),
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 			WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second,
 		}
@@ -311,7 +311,7 @@ func run(logger *slog.Logger) error {
 		}
 		go func() {
 			logger.Info("metrics endpoint is listening", "address", cfg.Metrics.Address,
-				"path", constants.MetricsPath, "authenticated", cfg.Metrics.AuthToken != "")
+				"path", constants.MetricsPath, "authenticated", cfg.Metrics.AuthTokenDigest != nil)
 			if err := metricsServer.Serve(metricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				serverErrors <- fmt.Errorf("metrics server: %w", err)
 			}
@@ -332,7 +332,7 @@ func run(logger *slog.Logger) error {
 		go metrics.RunStorageRefresh(ctx, telemetry.StorageSources{
 			Physical:  physicalStorageSource(registryMaintenanceClient),
 			Accounted: accountedStorageSource(projectService, inventoryService),
-			Busy:      maintenanceController.Active,
+			Admit:     maintenanceController.Enter,
 			Interval:  cfg.Metrics.StorageInterval,
 			Logger:    logger,
 		})

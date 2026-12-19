@@ -33,14 +33,16 @@ const (
 )
 
 // ProjectResolver returns the project slug a completed /v2 request may be
-// attributed to, or "" when the request's bearer token does not prove access to
-// the addressed repository. It runs after the response is complete so it never
-// delays the start of a streamed transfer.
-type ProjectResolver func(r *http.Request, repository string) string
+// attributed to, or "" when the request's bearer token did not prove access to
+// the addressed repository when the request started. It runs after the
+// response is complete so it never delays the start of a streamed transfer.
+type ProjectResolver func(r *http.Request, repository string, started time.Time) string
 
 // InstrumentRegistry wraps the /v2 gateway. Request and response bodies stay
 // streams: the wrappers only count bytes as they pass and record once the
-// request finishes. Without metrics the handler is returned unchanged.
+// request finishes. Recording is deferred so a transfer aborted by a
+// http.ErrAbortHandler panic is still counted, as canceled, while the panic
+// keeps propagating. Without metrics the handler is returned unchanged.
 func (m *Metrics) InstrumentRegistry(next http.Handler, resolve ProjectResolver) http.Handler {
 	if m == nil {
 		return next
@@ -51,7 +53,6 @@ func (m *Metrics) InstrumentRegistry(next http.Handler, resolve ProjectResolver)
 		endpoint, repository := registryEndpoint(r.URL.Path)
 		inFlight := m.registryInFlight.WithLabelValues(action)
 		inFlight.Inc()
-		defer inFlight.Dec()
 
 		var received *countingBody
 		if r.Body != nil && r.Body != http.NoBody {
@@ -59,26 +60,33 @@ func (m *Metrics) InstrumentRegistry(next http.Handler, resolve ProjectResolver)
 			r.Body = received
 		}
 		recorder := &responseRecorder{ResponseWriter: w}
-		next.ServeHTTP(recorder, r)
-
-		outcome := registryOutcome(recorder.statusCode(), r.Context().Err() != nil)
-		project := ""
-		if repository != "" && resolve != nil {
-			project = m.projects.label(resolve(r, repository))
-		}
-		m.registryDuration.WithLabelValues(action, endpoint).Observe(time.Since(started).Seconds())
-		m.registryOperations.WithLabelValues(project, action, outcome).Inc()
-		if endpoint == EndpointManifest && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
-			m.ops.manifestRequests.WithLabelValues(project, action, outcome).Inc()
-		}
-		if received != nil {
-			if bytes := received.count.Load(); bytes > 0 {
-				m.registryReceived.WithLabelValues(project).Add(float64(bytes))
+		completed := false
+		defer func() {
+			inFlight.Dec()
+			outcome := OutcomeCanceled
+			if completed {
+				outcome = registryOutcome(recorder.statusCode(), r.Context().Err() != nil)
 			}
-		}
-		if recorder.written > 0 {
-			m.registrySent.WithLabelValues(project).Add(float64(recorder.written))
-		}
+			project := ""
+			if repository != "" && resolve != nil {
+				project = m.projects.label(resolve(r, repository, started))
+			}
+			m.registryDuration.WithLabelValues(action, endpoint).Observe(time.Since(started).Seconds())
+			m.registryOperations.WithLabelValues(project, action, outcome).Inc()
+			if endpoint == EndpointManifest && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
+				m.ops.manifestRequests.WithLabelValues(project, action, outcome).Inc()
+			}
+			if received != nil {
+				if bytes := received.count.Load(); bytes > 0 {
+					m.registryReceived.WithLabelValues(project).Add(float64(bytes))
+				}
+			}
+			if written := recorder.written; written > 0 {
+				m.registrySent.WithLabelValues(project).Add(float64(written))
+			}
+		}()
+		next.ServeHTTP(recorder, r)
+		completed = true
 	})
 }
 

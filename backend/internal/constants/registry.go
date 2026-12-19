@@ -60,6 +60,11 @@ const (
 	InventoryStateMissing  = "missing"
 	InventoryStateDeleted  = "deleted"
 
+	StorageUsageReady       = "ready"
+	StorageUsagePending     = "pending"
+	StorageUsageStale       = "stale"
+	StorageUsageUnavailable = "unavailable"
+
 	ArtifactDeletionRunning   = "running"
 	ArtifactDeletionCompleted = "completed"
 	ArtifactDeletionFailed    = "failed"

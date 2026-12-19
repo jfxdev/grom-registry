@@ -22,4 +22,8 @@ const (
 	// measurement walks the whole Distribution volume.
 	DefaultMetricsStorageInterval = 15 * time.Minute
 	MinMetricsStorageInterval     = time.Minute
+	// MetricsStorageMeasureTimeout bounds one refresh. The refresh holds a
+	// maintenance admission while it measures, so it must end well within
+	// the two-minute drain that backup and garbage collection wait for.
+	MetricsStorageMeasureTimeout = time.Minute
 )

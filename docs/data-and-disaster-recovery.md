@@ -252,12 +252,15 @@ measures:
 | Metric | Source |
 |---|---|
 | `grom_storage_physical_used_bytes` | usedBytes from the maintenance agent's walk. It is also set from bytesAfter when a collection completes. |
-| `grom_storage_accounted_bytes{project}` | The stored project accounted-usage snapshots. Pending snapshots are omitted. |
+| `grom_storage_accounted_bytes{project}` | The stored project accounted-usage snapshots. Only `ready` snapshots are exported; pending and stale ones are omitted. An unavailable read fails the refresh and keeps the previous values. |
 
 The refresh does not run a new accounting calculation, and a scrape never
-reaches the database, the agent, or storage. It is skipped while a backup or
-garbage collection holds maintenance, so it neither walks the data root during
-a collection nor competes with quiescence. Each gauge has a
+reaches the database, the agent, or storage. The refresh takes a maintenance
+admission, like a request, and holds it until it finishes. It is skipped while
+a backup or garbage collection holds maintenance, and maintenance that starts
+during a refresh drains it first. It therefore never walks the data root
+during a collection or a backup. A refresh is limited to one minute, inside the
+two-minute drain, and the agent stops walking when the request is canceled. Each gauge has a
 `*_measured_timestamp_seconds` companion. A gauge is absent until its first
 successful measurement. Without the maintenance agent the physical gauge is
 never emitted. The same rules apply as above: summing per-project accounted

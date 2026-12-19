@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,7 +86,7 @@ func TestInstrumentRegistryRecordsOperationsAndBytes(t *testing.T) {
 			_, _ = w.Write([]byte("0123456789"))
 		}
 	})
-	resolve := func(r *http.Request, repository string) string {
+	resolve := func(r *http.Request, repository string, _ time.Time) string {
 		if r.Header.Get("Authorization") != "Bearer valid" {
 			return ""
 		}
@@ -198,7 +200,7 @@ func TestLimiterGaugeReplacesSource(t *testing.T) {
 
 func TestHandlerRequiresBearerToken(t *testing.T) {
 	metrics := New("test")
-	handler := metrics.Handler(scrapeToken)
+	handler := metrics.Handler(tokenDigest(scrapeToken))
 	tests := []struct {
 		name   string
 		header []string
@@ -246,7 +248,7 @@ func TestHandlerRequiresBearerToken(t *testing.T) {
 }
 
 func TestHandlerServesOnlyMetricsPathWithReadMethods(t *testing.T) {
-	handler := New("test").Handler("")
+	handler := New("test").Handler(nil)
 	for _, test := range []struct {
 		method, path string
 		status       int
@@ -272,6 +274,7 @@ func TestHandlerServesOnlyMetricsPathWithReadMethods(t *testing.T) {
 func TestInstrumentedProxyStreamsUploadsAndDownloads(t *testing.T) {
 	firstChunkSeen := make(chan struct{})
 	releaseResponse := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseResponse) })
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
 			buffer := make([]byte, 5)
@@ -288,7 +291,7 @@ func TestInstrumentedProxyStreamsUploadsAndDownloads(t *testing.T) {
 		<-releaseResponse
 		_, _ = w.Write([]byte("tail"))
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 	target, err := url.Parse(upstream.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -296,10 +299,16 @@ func TestInstrumentedProxyStreamsUploadsAndDownloads(t *testing.T) {
 	proxy := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) { request.SetURL(target) }}
 	proxy.FlushInterval = -1
 	metrics := New("test")
-	gateway := httptest.NewServer(metrics.InstrumentRegistry(proxy, func(*http.Request, string) string { return "team" }))
-	defer gateway.Close()
+	gateway := httptest.NewServer(metrics.InstrumentRegistry(proxy, func(*http.Request, string, time.Time) string { return "team" }))
+	t.Cleanup(gateway.Close)
 
 	reader, writer := io.Pipe()
+	// Cleanups run in reverse order: unblock both transfers before either
+	// server waits for its active requests, so a failed assertion cannot hang.
+	t.Cleanup(func() {
+		release()
+		_ = writer.CloseWithError(io.ErrClosedPipe)
+	})
 	uploadDone := make(chan *http.Response, 1)
 	go func() {
 		request, _ := http.NewRequest(http.MethodPatch, gateway.URL+"/v2/team/app/blobs/uploads/1", reader)
@@ -347,7 +356,7 @@ func TestInstrumentedProxyStreamsUploadsAndDownloads(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("download was buffered: the flushed first chunk never reached the client")
 	}
-	close(releaseResponse)
+	release()
 	rest, _ := io.ReadAll(response.Body)
 	if !bytes.Equal(rest, []byte("tail")) {
 		t.Fatalf("unexpected tail %q", rest)
@@ -373,9 +382,57 @@ func scrape(t *testing.T, metrics *Metrics, token string) string {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response := httptest.NewRecorder()
-	metrics.Handler(token).ServeHTTP(response, request)
+	metrics.Handler(tokenDigest(token)).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("scrape failed with %d", response.Code)
 	}
 	return response.Body.String()
+}
+
+func tokenDigest(token string) []byte {
+	if token == "" {
+		return nil
+	}
+	digest := sha256.Sum256([]byte(token))
+	return digest[:]
+}
+
+// ReverseProxy aborts a failed body copy with http.ErrAbortHandler. The
+// instrumentation must still record that transfer, as canceled, attribute it
+// with the request's start time, and let the panic reach the HTTP server.
+func TestInstrumentRegistryRecordsAbortedTransfers(t *testing.T) {
+	metrics := New("test")
+	var resolvedAt time.Time
+	before := time.Now()
+	handler := metrics.InstrumentRegistry(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("partial"))
+		time.Sleep(5 * time.Millisecond)
+		panic(http.ErrAbortHandler)
+	}), func(_ *http.Request, repository string, started time.Time) string {
+		resolvedAt = started
+		project, _, _ := strings.Cut(repository, "/")
+		return project
+	})
+
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != http.ErrAbortHandler {
+				t.Fatalf("expected the abort panic to propagate, got %v", recovered)
+			}
+		}()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v2/team/app/blobs/sha256:abc", nil))
+	}()
+
+	if got := testutil.ToFloat64(metrics.registryOperations.WithLabelValues("team", ActionPull, OutcomeCanceled)); got != 1 {
+		t.Fatalf("expected one canceled pull, got %v", got)
+	}
+	if got := testutil.ToFloat64(metrics.registrySent.WithLabelValues("team")); got != float64(len("partial")) {
+		t.Fatalf("expected the partial bytes to be counted, got %v", got)
+	}
+	if got := testutil.ToFloat64(metrics.registryInFlight.WithLabelValues(ActionPull)); got != 0 {
+		t.Fatalf("expected no request left in flight, got %v", got)
+	}
+	if resolvedAt.Before(before) || time.Since(resolvedAt) < 5*time.Millisecond {
+		t.Fatalf("expected attribution at the request start, got %v", resolvedAt)
+	}
 }

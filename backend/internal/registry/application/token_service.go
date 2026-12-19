@@ -206,10 +206,12 @@ func (s *TokenService) HasAccess(rawToken, repository, action string) bool {
 // GrantedProject returns the project slug of repository when rawToken is a
 // valid Grom registry token granting at least one action on exactly that
 // repository, and "" otherwise. Metrics use it so that only projects proven by
-// a signed grant become label values.
-func (s *TokenService) GrantedProject(rawToken, repository string) string {
+// a signed grant become label values. The token is judged as it stood at the
+// given instant, normally when the request started, so a long transfer that
+// outlives the token's expiry keeps its attribution.
+func (s *TokenService) GrantedProject(rawToken, repository string, at time.Time) string {
 	var claims RegistryClaims
-	if err := s.signer.Verify(rawToken, &claims, s.issuer, s.service); err != nil {
+	if err := s.signer.VerifyAt(rawToken, &claims, s.issuer, s.service, at); err != nil {
 		return ""
 	}
 	for _, access := range claims.Access {

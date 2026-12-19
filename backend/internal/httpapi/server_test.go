@@ -697,6 +697,28 @@ func TestAuthenticationFailureLimiterBlocksOnlyFailingClient(t *testing.T) {
 	}
 }
 
+// A failure from a request admitted before the block can land after the
+// failure window. It must neither lift the block nor count a second lockout.
+func TestAuthenticationFailureLimiterKeepsBlockAcrossWindowReset(t *testing.T) {
+	limiter := newAuthenticationFailureLimiter(SecurityOptions{
+		AuthFailureLimit: 1, AuthFailureWindow: time.Millisecond, AuthBlockDuration: time.Minute,
+	})
+	now := time.Date(2026, time.July, 29, 12, 0, 0, 0, time.UTC)
+
+	if !limiter.failure("198.51.100.10", now) {
+		t.Fatal("expected the first failure to block the client")
+	}
+	if limiter.failure("198.51.100.10", now.Add(2*time.Millisecond)) {
+		t.Fatal("a failure while already blocked must not report a new lockout")
+	}
+	if allowed, _ := limiter.allow("198.51.100.10", now.Add(3*time.Millisecond)); allowed {
+		t.Fatal("expected the client to stay blocked after the window reset")
+	}
+	if allowed, _ := limiter.allow("198.51.100.10", now.Add(2*time.Minute)); !allowed {
+		t.Fatal("expected the block to expire")
+	}
+}
+
 func TestAuthenticationFailureLimiterBoundsMemory(t *testing.T) {
 	limiter := newAuthenticationFailureLimiter(SecurityOptions{
 		AuthFailureLimit: 5, AuthFailureWindow: time.Minute, AuthBlockDuration: 10 * time.Minute,

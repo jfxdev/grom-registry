@@ -98,6 +98,12 @@ func (s *Signer) Sign(claims jwt.Claims) (string, error) {
 }
 
 func (s *Signer) Verify(raw string, claims jwt.Claims, issuer, audience string) error {
+	return s.VerifyAt(raw, claims, issuer, audience, time.Now())
+}
+
+// VerifyAt verifies like Verify but evaluates time-based claims at the given
+// instant, so a token can be judged as it stood when a request started.
+func (s *Signer) VerifyAt(raw string, claims jwt.Claims, issuer, audience string, at time.Time) error {
 	_, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
 		if token.Method != jwt.SigningMethodRS256 {
 			return nil, fmt.Errorf("unexpected signing method")
@@ -107,6 +113,7 @@ func (s *Signer) Verify(raw string, claims jwt.Claims, issuer, audience string) 
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
 		jwt.WithIssuer(issuer),
 		jwt.WithAudience(audience),
+		jwt.WithTimeFunc(func() time.Time { return at }),
 	)
 	return err
 }

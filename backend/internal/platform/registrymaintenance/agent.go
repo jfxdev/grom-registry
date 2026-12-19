@@ -130,8 +130,10 @@ func Serve(ctx context.Context, options AgentOptions) error {
 		return err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/storage", func(w http.ResponseWriter, _ *http.Request) {
-		used, err := directoryBytes(options.DataPath)
+	mux.HandleFunc("GET /v1/storage", func(w http.ResponseWriter, r *http.Request) {
+		// The walk stops when Grom cancels the request, so a measurement never
+		// outlives the maintenance admission Grom holds for it.
+		used, err := directoryBytesContext(r.Context(), options.DataPath)
 		if err != nil {
 			http.Error(w, "storage unavailable", 500)
 			return
@@ -340,10 +342,17 @@ func (r *commandRuntime) waitReady(ctx context.Context) error {
 }
 
 func directoryBytes(root string) (int64, error) {
+	return directoryBytesContext(context.Background(), root)
+}
+
+func directoryBytesContext(ctx context.Context, root string) (int64, error) {
 	var total int64
 	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		if entry.Type().IsRegular() {
 			info, infoErr := entry.Info()

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -57,12 +58,12 @@ type Config struct {
 
 // MetricsConfig controls the optional Prometheus listener. It is disabled
 // unless GROM_METRICS_ENABLED=true and always binds a dedicated address, never
-// the public listener. AuthToken is deployment configuration only: it is never
-// persisted, logged, or exposed.
+// the public listener. The scrape token is validated while loading and only
+// its SHA-256 digest is kept; AuthTokenDigest is nil when no token is set.
 type MetricsConfig struct {
 	Enabled         bool
 	Address         string
-	AuthToken       string
+	AuthTokenDigest []byte
 	StorageInterval time.Duration
 }
 
@@ -282,7 +283,12 @@ func metricsConfigFromEnv(profile DeploymentProfile, httpAddress string) (Metric
 			return MetricsConfig{}, fmt.Errorf("GROM_METRICS_STORAGE_INTERVAL must be a duration of at least %s", constants.MinMetricsStorageInterval)
 		}
 	}
-	return MetricsConfig{Enabled: true, Address: address, AuthToken: token, StorageInterval: storageInterval}, nil
+	config := MetricsConfig{Enabled: true, Address: address, StorageInterval: storageInterval}
+	if token != "" {
+		digest := sha256.Sum256([]byte(token))
+		config.AuthTokenDigest = digest[:]
+	}
+	return config, nil
 }
 
 func listenPort(address string) (int, error) {
@@ -301,13 +307,23 @@ func listenPort(address string) (int, error) {
 // include the file contents. One trailing line ending is removed because
 // secret files are commonly written with a final newline.
 func readMetricsTokenFile(path string) (string, error) {
+	// Stat before opening: opening a FIFO would block startup until a writer
+	// attached, without ever reaching the regular-file check.
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be opened")
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must be a regular file")
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be opened")
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	// Re-check the opened file in case the path was replaced after Stat.
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() {
 		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must be a regular file")
 	}
 	content, err := io.ReadAll(io.LimitReader(file, constants.MaxMetricsAuthTokenLength+3))

@@ -136,20 +136,29 @@ func TestTokenServiceReportsScopeDecisionsAndGrantedProject(t *testing.T) {
 		}
 	}
 
-	if project := service.GrantedProject(raw, "mirror/library/alpine"); project != "mirror" {
+	now := time.Now()
+	if project := service.GrantedProject(raw, "mirror/library/alpine", now); project != "mirror" {
 		t.Fatalf("expected the granted project, got %q", project)
 	}
-	if project := service.GrantedProject(raw, "other/app"); project != "" {
+	// A transfer that started while the token was valid keeps its attribution
+	// even when it completes after expiry; a request started later does not.
+	if project := service.GrantedProject(raw, "mirror/library/alpine", now.Add(30*time.Second)); project != "mirror" {
+		t.Fatalf("expected the granted project before expiry, got %q", project)
+	}
+	if project := service.GrantedProject(raw, "mirror/library/alpine", now.Add(2*time.Minute)); project != "" {
+		t.Fatalf("expected no project for a request started after expiry, got %q", project)
+	}
+	if project := service.GrantedProject(raw, "other/app", now); project != "" {
 		t.Fatalf("expected no project for an ungranted repository, got %q", project)
 	}
-	if project := service.GrantedProject("not-a-token", "mirror/library/alpine"); project != "" {
+	if project := service.GrantedProject("not-a-token", "mirror/library/alpine", now); project != "" {
 		t.Fatalf("expected no project for an invalid token, got %q", project)
 	}
 	empty, err := service.IssueInternal("client", []Access{{Type: "repository", Name: "mirror/library/alpine"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if project := service.GrantedProject(empty, "mirror/library/alpine"); project != "" {
+	if project := service.GrantedProject(empty, "mirror/library/alpine", now); project != "" {
 		t.Fatalf("expected no project for a grant without actions, got %q", project)
 	}
 }
@@ -168,7 +177,7 @@ func BenchmarkGrantedProject(b *testing.B) {
 	}
 	b.ResetTimer()
 	for range b.N {
-		if service.GrantedProject(raw, "team/app") != "team" {
+		if service.GrantedProject(raw, "team/app", time.Now()) != "team" {
 			b.Fatal("expected the granted project")
 		}
 	}
