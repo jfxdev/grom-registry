@@ -266,7 +266,7 @@ func run(logger *slog.Logger) error {
 		Window: maintenanceWindow, RetentionEnabled: cfg.Automation.RetentionEnabled,
 		GCEnabled: cfg.Automation.GCEnabled, RetentionLimit: cfg.Automation.RetentionLimit, Logger: logger,
 	}, automationStore, &scheduledRetention{lifecycle: lifecycleService, projects: projectService}, garbageCollector, maintenanceController)
-	diagnosticsService := diagnostics.New(diagnostics.Options{
+	diagnosticsOptions := diagnostics.Options{
 		DatabaseKind: string(databaseKind),
 		Deployment: diagnostics.Deployment{
 			Profile: string(cfg.DeploymentProfile), InsecureHTTP: cfg.InsecureHTTP,
@@ -274,9 +274,17 @@ func run(logger *slog.Logger) error {
 		Database:     database.NewInspector(db, databaseKind),
 		Distribution: distributionClient,
 		Signing:      signer,
-		Storage:      registryMaintenanceClient,
-		Backup:       backupManager,
-	})
+	}
+	// Assign the optional probers only when configured: a nil pointer stored in
+	// an interface is not a nil interface, and the diagnostics service would
+	// call it instead of reporting the component as unavailable.
+	if registryMaintenanceClient != nil {
+		diagnosticsOptions.Storage = registryMaintenanceClient
+	}
+	if backupManager != nil {
+		diagnosticsOptions.Backup = backupManager
+	}
+	diagnosticsService := diagnostics.New(diagnosticsOptions)
 	var oidcService *identityapp.OIDCService
 	if cfg.OIDC.Enabled {
 		oidcProvider, err := identityoidc.New(identityoidc.Config{
