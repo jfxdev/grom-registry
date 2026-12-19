@@ -762,7 +762,7 @@ function policySummary(policy: Repository['policies'][number]) {
                 <div v-for="member in group.members" :key="`${member.principalKind}:${member.principalId}`" class="member-row">
                   <div class="member-identity"><p class="text-sm font-semibold">{{ member.principalName }}</p><p class="mt-1 text-xs text-muted-foreground">{{ member.principalDetail }}</p></div>
                   <PrincipalTypeBadge class="member-type" :kind="member.principalKind" :icon-only="true" />
-                  <Badge class="member-role">{{ member.role }}</Badge>
+                  <span class="member-role flex flex-wrap items-center gap-1"><Badge>{{ member.role }}</Badge><Badge v-if="member.source === 'oidc_group'" tone="neutral" title="Granted by an identity provider group mapping. Changing the role here makes it a manual grant.">SSO group</Badge></span>
                   <p class="member-assigned text-xs text-muted-foreground">{{ new Date(member.createdAt).toLocaleDateString() }}</p>
                   <div class="member-actions flex gap-1">
                     <ActionButton variant="cyan" size="icon" :aria-label="`Change role for ${member.principalName}`" @click="editMember(member)"><Pencil :size="15" /></ActionButton>

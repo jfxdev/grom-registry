@@ -20,6 +20,7 @@ import (
 	"github.com/jfxdev/grom/backend/internal/foundation"
 	"github.com/jfxdev/grom/backend/internal/httpapi"
 	identityapp "github.com/jfxdev/grom/backend/internal/identity/application"
+	identityoidc "github.com/jfxdev/grom/backend/internal/identity/infrastructure/oidc"
 	identitystore "github.com/jfxdev/grom/backend/internal/identity/infrastructure/persistence/bun"
 	identitysmtp "github.com/jfxdev/grom/backend/internal/identity/infrastructure/smtp"
 	"github.com/jfxdev/grom/backend/internal/platform/automation"
@@ -265,7 +266,7 @@ func run(logger *slog.Logger) error {
 		Window: maintenanceWindow, RetentionEnabled: cfg.Automation.RetentionEnabled,
 		GCEnabled: cfg.Automation.GCEnabled, RetentionLimit: cfg.Automation.RetentionLimit, Logger: logger,
 	}, automationStore, &scheduledRetention{lifecycle: lifecycleService, projects: projectService}, garbageCollector, maintenanceController)
-	diagnosticsService := diagnostics.New(diagnostics.Options{
+	diagnosticsOptions := diagnostics.Options{
 		DatabaseKind: string(databaseKind),
 		Deployment: diagnostics.Deployment{
 			Profile: string(cfg.DeploymentProfile), InsecureHTTP: cfg.InsecureHTTP,
@@ -273,9 +274,34 @@ func run(logger *slog.Logger) error {
 		Database:     database.NewInspector(db, databaseKind),
 		Distribution: distributionClient,
 		Signing:      signer,
-		Storage:      registryMaintenanceClient,
-		Backup:       backupManager,
-	})
+	}
+	// Assign the optional probers only when configured: a nil pointer stored in
+	// an interface is not a nil interface, and the diagnostics service would
+	// call it instead of reporting the component as unavailable.
+	if registryMaintenanceClient != nil {
+		diagnosticsOptions.Storage = registryMaintenanceClient
+	}
+	if backupManager != nil {
+		diagnosticsOptions.Backup = backupManager
+	}
+	diagnosticsService := diagnostics.New(diagnosticsOptions)
+	var oidcService *identityapp.OIDCService
+	if cfg.OIDC.Enabled {
+		oidcProvider, err := identityoidc.New(identityoidc.Config{
+			Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: cfg.OIDC.ClientSecret,
+			RedirectURL: httpapi.OIDCRedirectURI(cfg.PublicURL), Scopes: cfg.OIDC.Scopes,
+			GroupsClaim: cfg.OIDC.GroupsClaim,
+		})
+		if err != nil {
+			return fmt.Errorf("configure OpenID Connect sign-in: %w", err)
+		}
+		oidcService = identityapp.NewOIDCService(identityService, identityRepository, oidcProvider, projectService, identityapp.OIDCOptions{
+			DisplayName: cfg.OIDC.DisplayName, AutoCreateUsers: cfg.OIDC.AutoCreateUsers,
+			GroupsClaim: cfg.OIDC.GroupsClaim, Scopes: cfg.OIDC.Scopes,
+		})
+		logger.Info("OpenID Connect sign-in is enabled", "issuer", cfg.OIDC.Issuer,
+			"auto_create_users", cfg.OIDC.AutoCreateUsers, "public_client", cfg.OIDC.ClientSecret == "")
+	}
 	apiServer, err := httpapi.New(
 		identityService, auditService, projectService, repositoryService, inventoryService,
 		artifactDeletionService, lifecycleService,
@@ -287,7 +313,7 @@ func run(logger *slog.Logger) error {
 			TrustedProxies: cfg.TrustedProxies, AuthFailureLimit: cfg.AuthFailureLimit,
 			AuthFailureWindow: cfg.AuthFailureWindow, AuthBlockDuration: cfg.AuthBlockDuration,
 		},
-		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector, Metrics: metrics},
+		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector, Metrics: metrics, OIDC: oidcService},
 	)
 	if err != nil {
 		return err

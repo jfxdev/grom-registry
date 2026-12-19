@@ -138,6 +138,10 @@ const (
 	IdentityAccessKeyRevoked                 AuditAction = "identity.access_key_revoked"
 	IdentityLoginFailed                      AuditAction = "identity.login_failed"
 	IdentityLoginSucceeded                   AuditAction = "identity.login_succeeded"
+	IdentityOidcGroupMappingCreated          AuditAction = "identity.oidc_group_mapping_created"
+	IdentityOidcGroupMappingDeleted          AuditAction = "identity.oidc_group_mapping_deleted"
+	IdentityOidcIdentityLinked               AuditAction = "identity.oidc_identity_linked"
+	IdentityOidcIdentityUnlinked             AuditAction = "identity.oidc_identity_unlinked"
 	IdentityRegistryAuthFailed               AuditAction = "identity.registry_auth_failed"
 	IdentityServiceAccountCreated            AuditAction = "identity.service_account_created"
 	IdentityServiceAccountDisabled           AuditAction = "identity.service_account_disabled"
@@ -149,6 +153,7 @@ const (
 	IdentityUserPromotedToSystemAdmin        AuditAction = "identity.user_promoted_to_system_admin"
 	IdentityUserPromotedToSystemViewer       AuditAction = "identity.user_promoted_to_system_viewer"
 	IdentityUserReactivated                  AuditAction = "identity.user_reactivated"
+	IdentityUserSystemRoleRevoked            AuditAction = "identity.user_system_role_revoked"
 	IdentityUserUpdated                      AuditAction = "identity.user_updated"
 	PlatformBackupCreated                    AuditAction = "platform.backup_created"
 	PlatformBackupDeleteRequested            AuditAction = "platform.backup_delete_requested"
@@ -191,6 +196,14 @@ func (e AuditAction) Valid() bool {
 		return true
 	case IdentityLoginSucceeded:
 		return true
+	case IdentityOidcGroupMappingCreated:
+		return true
+	case IdentityOidcGroupMappingDeleted:
+		return true
+	case IdentityOidcIdentityLinked:
+		return true
+	case IdentityOidcIdentityUnlinked:
+		return true
 	case IdentityRegistryAuthFailed:
 		return true
 	case IdentityServiceAccountCreated:
@@ -212,6 +225,8 @@ func (e AuditAction) Valid() bool {
 	case IdentityUserPromotedToSystemViewer:
 		return true
 	case IdentityUserReactivated:
+		return true
+	case IdentityUserSystemRoleRevoked:
 		return true
 	case IdentityUserUpdated:
 		return true
@@ -284,6 +299,7 @@ const (
 	AuditResourceKindGarbageCollection  AuditResourceKind = "garbage_collection"
 	AuditResourceKindLifecycleRun       AuditResourceKind = "lifecycle_run"
 	AuditResourceKindMembership         AuditResourceKind = "membership"
+	AuditResourceKindOidcGroupMapping   AuditResourceKind = "oidc_group_mapping"
 	AuditResourceKindProject            AuditResourceKind = "project"
 	AuditResourceKindRegistryRepository AuditResourceKind = "registry_repository"
 	AuditResourceKindServiceAccount     AuditResourceKind = "service_account"
@@ -304,6 +320,8 @@ func (e AuditResourceKind) Valid() bool {
 	case AuditResourceKindLifecycleRun:
 		return true
 	case AuditResourceKindMembership:
+		return true
+	case AuditResourceKindOidcGroupMapping:
 		return true
 	case AuditResourceKindProject:
 		return true
@@ -738,6 +756,24 @@ func (e LifecycleRunItemStatus) Valid() bool {
 	}
 }
 
+// Defines values for MembershipSource.
+const (
+	MembershipSourceManual    MembershipSource = "manual"
+	MembershipSourceOidcGroup MembershipSource = "oidc_group"
+)
+
+// Valid indicates whether the value is a known member of the MembershipSource enum.
+func (e MembershipSource) Valid() bool {
+	switch e {
+	case MembershipSourceManual:
+		return true
+	case MembershipSourceOidcGroup:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MigrationDiagnosticStatus.
 const (
 	MigrationDiagnosticStatusCurrent     MigrationDiagnosticStatus = "current"
@@ -753,6 +789,27 @@ func (e MigrationDiagnosticStatus) Valid() bool {
 	case MigrationDiagnosticStatusPending:
 		return true
 	case MigrationDiagnosticStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OIDCGroupMappingTarget.
+const (
+	OIDCGroupMappingTargetAdministrator OIDCGroupMappingTarget = "administrator"
+	OIDCGroupMappingTargetProject       OIDCGroupMappingTarget = "project"
+	OIDCGroupMappingTargetViewer        OIDCGroupMappingTarget = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the OIDCGroupMappingTarget enum.
+func (e OIDCGroupMappingTarget) Valid() bool {
+	switch e {
+	case OIDCGroupMappingTargetAdministrator:
+		return true
+	case OIDCGroupMappingTargetProject:
+		return true
+	case OIDCGroupMappingTargetViewer:
 		return true
 	default:
 		return false
@@ -1305,6 +1362,18 @@ type CreateLifecycleRunRequest struct {
 	Reason    string `json:"reason"`
 }
 
+// CreateOIDCGroupMappingRequest defines model for CreateOIDCGroupMappingRequest.
+type CreateOIDCGroupMappingRequest struct {
+	Group string `json:"group"`
+
+	// Project Project slug; required only for the `project` target.
+	Project *string      `json:"project,omitempty"`
+	Role    *ProjectRole `json:"role,omitempty"`
+
+	// Target `administrator` and `viewer` set the installation role. `project` grants a role in one project. Administrator wins over viewer when a user matches both.
+	Target OIDCGroupMappingTarget `json:"target"`
+}
+
 // CreateProjectRequest `upstream` is required when `mode` is `pull_through` and must be omitted otherwise. OpenAPI 3.0 cannot express this dependency, so the server enforces it and answers `400 invalid_project` when it is broken.
 type CreateProjectRequest struct {
 	// Mode Defaults to `standard`. `pull_through` requires `upstream`.
@@ -1394,12 +1463,20 @@ type DatabaseDiagnosticStatus string
 // Deployment defines model for Deployment.
 type Deployment struct {
 	// InsecureHttp True only for an explicitly opted-in permissive HTTP deployment
-	InsecureHttp bool              `json:"insecureHttp"`
-	Profile      DeploymentProfile `json:"profile"`
+	InsecureHttp bool `json:"insecureHttp"`
+
+	// Oidc Present only when OpenID Connect sign-in is configured.
+	Oidc    *DeploymentOIDC   `json:"oidc,omitempty"`
+	Profile DeploymentProfile `json:"profile"`
 }
 
 // DeploymentProfile defines model for Deployment.Profile.
 type DeploymentProfile string
+
+// DeploymentOIDC Present only when OpenID Connect sign-in is configured.
+type DeploymentOIDC struct {
+	DisplayName string `json:"displayName"`
+}
 
 // DistributionDiagnostic defines model for DistributionDiagnostic.
 type DistributionDiagnostic struct {
@@ -1632,6 +1709,9 @@ type Membership struct {
 	PrincipalName string             `json:"principalName"`
 	ProjectId     openapi_types.UUID `json:"projectId"`
 	Role          ProjectRole        `json:"role"`
+
+	// Source `manual` memberships are managed in the UI or API. `oidc_group` memberships are granted by an OpenID Connect group mapping and revoked when the user leaves every mapped group; editing one makes it manual.
+	Source MembershipSource `json:"source"`
 }
 
 // MembershipPage defines model for MembershipPage.
@@ -1639,6 +1719,9 @@ type MembershipPage struct {
 	Items      []Membership `json:"items"`
 	NextCursor *string      `json:"nextCursor,omitempty"`
 }
+
+// MembershipSource `manual` memberships are managed in the UI or API. `oidc_group` memberships are granted by an OpenID Connect group mapping and revoked when the user leaves every mapped group; editing one makes it manual.
+type MembershipSource string
 
 // MigrationDiagnostic defines model for MigrationDiagnostic.
 type MigrationDiagnostic struct {
@@ -1649,6 +1732,63 @@ type MigrationDiagnostic struct {
 
 // MigrationDiagnosticStatus defines model for MigrationDiagnostic.Status.
 type MigrationDiagnosticStatus string
+
+// OIDCAuthorization defines model for OIDCAuthorization.
+type OIDCAuthorization struct {
+	AuthorizationUrl string `json:"authorizationUrl"`
+}
+
+// OIDCGroupMapping defines model for OIDCGroupMapping.
+type OIDCGroupMapping struct {
+	CreatedAt time.Time                `json:"createdAt"`
+	Group     string                   `json:"group"`
+	Id        openapi_types.UUID       `json:"id"`
+	Project   *OIDCGroupMappingProject `json:"project,omitempty"`
+	Role      *ProjectRole             `json:"role,omitempty"`
+
+	// Target `administrator` and `viewer` set the installation role. `project` grants a role in one project. Administrator wins over viewer when a user matches both.
+	Target OIDCGroupMappingTarget `json:"target"`
+}
+
+// OIDCGroupMappingProject defines model for OIDCGroupMappingProject.
+type OIDCGroupMappingProject struct {
+	Id   openapi_types.UUID `json:"id"`
+	Name string             `json:"name"`
+	Slug string             `json:"slug"`
+}
+
+// OIDCGroupMappingTarget `administrator` and `viewer` set the installation role. `project` grants a role in one project. Administrator wins over viewer when a user matches both.
+type OIDCGroupMappingTarget string
+
+// OIDCIdentityStatus defines model for OIDCIdentityStatus.
+type OIDCIdentityStatus struct {
+	DisplayName *string `json:"displayName,omitempty"`
+
+	// Enabled True when OpenID Connect sign-in is configured.
+	Enabled     bool       `json:"enabled"`
+	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
+	Linked      bool       `json:"linked"`
+	LinkedAt    *time.Time `json:"linkedAt,omitempty"`
+
+	// PasswordSet False for accounts created by OpenID Connect that never chose a web password.
+	PasswordSet bool `json:"passwordSet"`
+}
+
+// OIDCSettings defines model for OIDCSettings.
+type OIDCSettings struct {
+	AutoCreateUsers bool    `json:"autoCreateUsers"`
+	DisplayName     *string `json:"displayName,omitempty"`
+	Enabled         bool    `json:"enabled"`
+	GroupsClaim     *string `json:"groupsClaim,omitempty"`
+
+	// Issuer Configured issuer identifier, so the operator can compare it with the provider.
+	Issuer      *string `json:"issuer,omitempty"`
+	LinkedUsers int     `json:"linkedUsers"`
+
+	// RedirectUri Callback URL to register with the provider.
+	RedirectUri *string   `json:"redirectUri,omitempty"`
+	Scopes      *[]string `json:"scopes,omitempty"`
+}
 
 // PasswordResetDelivery defines model for PasswordResetDelivery.
 type PasswordResetDelivery struct {
@@ -2179,6 +2319,19 @@ type ListUsersParams struct {
 	Q *string `form:"q,omitempty" json:"q,omitempty"`
 }
 
+// CompleteOIDCLoginParams defines parameters for CompleteOIDCLogin.
+type CompleteOIDCLoginParams struct {
+	Code  *string `form:"code,omitempty" json:"code,omitempty"`
+	State *string `form:"state,omitempty" json:"state,omitempty"`
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+}
+
+// StartOIDCLoginParams defines parameters for StartOIDCLogin.
+type StartOIDCLoginParams struct {
+	// Redirect Relative application path to open after sign-in.
+	Redirect *string `form:"redirect,omitempty" json:"redirect,omitempty"`
+}
+
 // ExchangeRegistryTokenParams defines parameters for ExchangeRegistryToken.
 type ExchangeRegistryTokenParams struct {
 	Service *string   `form:"service,omitempty" json:"service,omitempty"`
@@ -2229,6 +2382,9 @@ type CreateServiceAccountTokenJSONRequestBody = CreateServiceAccountTokenRequest
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = LoginRequest
+
+// CreateOIDCGroupMappingJSONRequestBody defines body for CreateOIDCGroupMapping for application/json ContentType.
+type CreateOIDCGroupMappingJSONRequestBody = CreateOIDCGroupMappingRequest
 
 // CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
 type CreateUserJSONRequestBody = CreateUserRequest

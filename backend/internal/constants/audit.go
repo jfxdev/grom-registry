@@ -22,6 +22,11 @@ const (
 	AuditUserPasswordChanged          = "identity.user_password_changed"
 	AuditUserPasswordResetLinkCreated = "identity.user_password_reset_link_created"
 	AuditUserPasswordResetCompleted   = "identity.user_password_reset_completed"
+	AuditUserSystemRoleRevoked        = "identity.user_system_role_revoked"
+	AuditOIDCIdentityLinked           = "identity.oidc_identity_linked"
+	AuditOIDCIdentityUnlinked         = "identity.oidc_identity_unlinked"
+	AuditOIDCGroupMappingCreated      = "identity.oidc_group_mapping_created"
+	AuditOIDCGroupMappingDeleted      = "identity.oidc_group_mapping_deleted"
 	AuditRestoreCompleted             = "platform.restore_completed"
 	AuditBackupCreated                = "platform.backup_created"
 	AuditBackupDeleteRequested        = "platform.backup_delete_requested"
@@ -57,4 +62,5 @@ const (
 	AuditResourceMembership        = "membership"
 	AuditResourceBackup            = "backup"
 	AuditResourceGarbageCollection = "garbage_collection"
+	AuditResourceOIDCGroupMapping  = "oidc_group_mapping"
 )

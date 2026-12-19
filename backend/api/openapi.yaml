@@ -519,6 +519,145 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/me/oidc-identity:
+    get:
+      tags: [Identity]
+      operationId: getCurrentUserOIDCIdentity
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Whether the signed-in user is linked to the configured OpenID Connect provider
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCIdentityStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      tags: [Identity]
+      operationId: unlinkCurrentUserOIDCIdentity
+      description: >-
+        Removes the signed-in user's OpenID Connect link. Refused while the
+        account has no web password, because it would lose every sign-in method.
+      security:
+        - cookieAuth: []
+      responses:
+        "204":
+          description: Link removed
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/me/oidc-identity/link:
+    post:
+      tags: [Identity]
+      operationId: startCurrentUserOIDCLink
+      description: >-
+        Starts an OpenID Connect authorization bound to the signed-in user. The
+        browser follows `authorizationUrl`; the callback links the provider
+        subject to this account regardless of its email address.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Provider authorization URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCAuthorization"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/settings/oidc:
+    get:
+      tags: [Identity]
+      operationId: getOIDCSettings
+      description: Administrator-only, read-only view of the deployment's OpenID Connect configuration.
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: OpenID Connect configuration status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCSettings"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/settings/oidc/group-mappings:
+    get:
+      tags: [Identity]
+      operationId: listOIDCGroupMappings
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Group mappings applied on every OpenID Connect sign-in
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 500
+                items:
+                  $ref: "#/components/schemas/OIDCGroupMapping"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Identity]
+      operationId: createOIDCGroupMapping
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOIDCGroupMappingRequest"
+      responses:
+        "201":
+          description: Mapping created and applied to linked users
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCGroupMapping"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          # oidc_sync_incomplete: linked users could not be updated, so the
+          # mapping was not saved and the request can be retried.
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/settings/oidc/group-mappings/{mappingId}:
+    delete:
+      tags: [Identity]
+      operationId: deleteOIDCGroupMapping
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: mappingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Mapping deleted and grants it produced revoked from linked users
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          # oidc_sync_incomplete: linked users could not be updated, so the
+          # mapping was kept and the request can be retried.
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/v1/service-accounts:
     get:
       tags: [Identity]
@@ -1471,6 +1610,60 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  /auth/oidc/login:
+    get:
+      tags: [Identity]
+      operationId: startOIDCLogin
+      description: >-
+        Redirects the browser to the configured OpenID Connect provider using
+        the authorization code flow with PKCE. Returns 404 when OpenID Connect
+        is not configured.
+      parameters:
+        - name: redirect
+          in: query
+          description: Relative application path to open after sign-in.
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        "302":
+          description: >-
+            Redirect to the provider authorization endpoint, or to the sign-in
+            page with an `oidc_error` code when sign-in is rate limited or the
+            provider is unavailable
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /auth/oidc/callback:
+    get:
+      tags: [Identity]
+      operationId: completeOIDCLogin
+      description: >-
+        Provider redirect target. On success it sets the session cookie and
+        redirects to the application; on failure it redirects to the sign-in
+        page with a bounded `oidc_error` code.
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+            maxLength: 2048
+        - name: state
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+        - name: error
+          in: query
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        "302":
+          description: Redirect to the application or the sign-in page
+        "404":
+          $ref: "#/components/responses/NotFound"
 components:
   securitySchemes:
     cookieAuth:
@@ -1600,6 +1793,16 @@ components:
         insecureHttp:
           type: boolean
           description: True only for an explicitly opted-in permissive HTTP deployment
+        oidc:
+          $ref: "#/components/schemas/DeploymentOIDC"
+    DeploymentOIDC:
+      type: object
+      description: Present only when OpenID Connect sign-in is configured.
+      required: [displayName]
+      properties:
+        displayName:
+          type: string
+          maxLength: 64
     InstallationStatus:
       type: object
       required: [database, distribution]
@@ -2012,6 +2215,114 @@ components:
           type: string
           format: date-time
           nullable: true
+    OIDCAuthorization:
+      type: object
+      additionalProperties: false
+      required: [authorizationUrl]
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+    OIDCIdentityStatus:
+      type: object
+      required: [enabled, linked, passwordSet]
+      properties:
+        enabled:
+          type: boolean
+          description: True when OpenID Connect sign-in is configured.
+        displayName:
+          type: string
+        linked:
+          type: boolean
+        passwordSet:
+          type: boolean
+          description: False for accounts created by OpenID Connect that never chose a web password.
+        linkedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+    OIDCSettings:
+      type: object
+      required: [enabled, autoCreateUsers, linkedUsers]
+      properties:
+        enabled:
+          type: boolean
+        displayName:
+          type: string
+        issuer:
+          type: string
+          description: Configured issuer identifier, so the operator can compare it with the provider.
+        redirectUri:
+          type: string
+          description: Callback URL to register with the provider.
+        groupsClaim:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        autoCreateUsers:
+          type: boolean
+        linkedUsers:
+          type: integer
+          minimum: 0
+    OIDCGroupMappingTarget:
+      type: string
+      description: >-
+        `administrator` and `viewer` set the installation role. `project`
+        grants a role in one project. Administrator wins over viewer when a
+        user matches both.
+      enum: [administrator, viewer, project]
+    OIDCGroupMapping:
+      type: object
+      required: [id, group, target, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        group:
+          type: string
+        target:
+          $ref: "#/components/schemas/OIDCGroupMappingTarget"
+        project:
+          $ref: "#/components/schemas/OIDCGroupMappingProject"
+        role:
+          $ref: "#/components/schemas/ProjectRole"
+        createdAt:
+          type: string
+          format: date-time
+    OIDCGroupMappingProject:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+    CreateOIDCGroupMappingRequest:
+      type: object
+      additionalProperties: false
+      required: [group, target]
+      properties:
+        group:
+          type: string
+          minLength: 1
+          maxLength: 256
+        target:
+          $ref: "#/components/schemas/OIDCGroupMappingTarget"
+        project:
+          type: string
+          description: Project slug; required only for the `project` target.
+          maxLength: 128
+        role:
+          $ref: "#/components/schemas/ProjectRole"
     UserPage:
       type: object
       required: [items]
@@ -2041,6 +2352,11 @@ components:
         - identity.user_password_changed
         - identity.user_password_reset_link_created
         - identity.user_password_reset_completed
+        - identity.user_system_role_revoked
+        - identity.oidc_identity_linked
+        - identity.oidc_identity_unlinked
+        - identity.oidc_group_mapping_created
+        - identity.oidc_group_mapping_deleted
         - projects.project_created
         - projects.project_delete_requested
         - projects.project_deleted
@@ -2082,6 +2398,7 @@ components:
         - lifecycle_run
         - backup
         - garbage_collection
+        - oidc_group_mapping
     AuditEvent:
       type: object
       required: [id, actorKind, actorId, action, resourceKind, resourceId, metadata, createdAt]
@@ -2548,7 +2865,7 @@ components:
       enum: [reader, writer, admin]
     Membership:
       type: object
-      required: [projectId, principalKind, principalId, principalName, principalDetail, role, createdAt]
+      required: [projectId, principalKind, principalId, principalName, principalDetail, role, source, createdAt]
       properties:
         projectId:
           type: string
@@ -2566,9 +2883,18 @@ components:
           description: Email address for a user or registry username for a service account.
         role:
           $ref: "#/components/schemas/ProjectRole"
+        source:
+          $ref: "#/components/schemas/MembershipSource"
         createdAt:
           type: string
           format: date-time
+    MembershipSource:
+      type: string
+      description: >-
+        `manual` memberships are managed in the UI or API. `oidc_group`
+        memberships are granted by an OpenID Connect group mapping and revoked
+        when the user leaves every mapped group; editing one makes it manual.
+      enum: [manual, oidc_group]
     SetMembershipRequest:
       type: object
       required: [role]

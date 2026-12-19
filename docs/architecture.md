@@ -27,7 +27,7 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| Grom | Serves the embedded Vue interface, management API, sessions, /auth/token, the streaming /v2/* gateway, /mcp metadata and retention configuration, live administrator installation diagnostics, optional password-reset SMTP delivery, and optional Prometheus metrics on a separate listener. |
+| Grom | Serves the embedded Vue interface, management API, sessions, optional OpenID Connect sign-in at /auth/oidc/*, /auth/token, the streaming /v2/* gateway, /mcp metadata and retention configuration, live administrator installation diagnostics, optional password-reset SMTP delivery, and optional Prometheus metrics on a separate listener. |
 | CNCF Distribution | Implements the OCI distribution protocol, including the OCI 1.1 referrers API, and persists OCI content. |
 | SQLite or PostgreSQL | Stores control-plane data and audit history; migrations run before readiness. |
 | Backup agent | Creates and provides recovery points with no network, public ports, or Docker socket. |
@@ -110,7 +110,7 @@ interfaces.
 
 | Context | Owns | Does not own |
 |---|---|---|
-| Identity | Users, registration and reset links, sessions, service accounts, and credentials. | Project authorization. |
+| Identity | Users, registration and reset links, sessions, OpenID Connect identities, login attempts, and group mappings, service accounts, and credentials. | Project authorization; it applies project grants of group mappings only through the Projects application service. |
 | Projects | Projects, memberships, and Reader, Writer, and Admin roles. | Credential verification. |
 | Registry | Logical repositories, policies, JWT grants, inventory, safe deletion, retention, and the /v2 gateway. | Blobs, uploads, and OCI protocol implementation. |
 | Audit | Immutable records of sensitive actions. | Business state and an audit UI. |
@@ -127,8 +127,8 @@ Bun implementations live in the owning context.
 
 | Area | Current entities and behaviour |
 |---|---|
-| Identity | User, Session, PasswordReset, ServiceAccount, APIToken, and ViewerRegistryToken. Secrets are shown only when created and stored as hashes. |
-| Projects | Project, Membership, ProjectSlug, ProjectRole, and AccessDecision. The immutable slug is the OCI authorization boundary; a project is standard or a read-only pull-through mirror of Docker Hub or GHCR. |
+| Identity | User, Session, PasswordReset, OIDCIdentity, OIDCLoginAttempt, OIDCGroupMapping, ServiceAccount, APIToken, and ViewerRegistryToken. Secrets are shown only when created and stored as hashes. |
+| Projects | Project, Membership (with a `manual` or `oidc_group` source), ProjectSlug, ProjectRole, and AccessDecision. The immutable slug is the OCI authorization boundary; a project is standard or a read-only pull-through mirror of Docker Hub or GHCR. |
 | Registry | Repository, Policy, ManifestInventory, ArtifactDeletion, LifecyclePreview, LifecycleRun, and logical-usage snapshots. A repository belongs to one project. |
 | Audit | AuditEvent, AuditAction, and AuditResource. Events never contain secrets. |
 
@@ -308,7 +308,7 @@ portable. Ordered migrations under backend/migrations/ are the only supported
 schema-change mechanism; AutoMigrate and runtime schema diffs are not used.
 
 backend/api/openapi.yaml is the source of truth for /api/v1/*, health,
-readiness, and /auth/token. Change the contract before implementation, run make
+readiness, /auth/oidc/*, and /auth/token. Change the contract before implementation, run make
 generate, and never edit backend/internal/generated/openapi/ or
 frontend/src/shared/api/generated/. The /v2/* gateway follows OCI/Distribution
 and /mcp follows the Model Context Protocol rather than duplicating every
@@ -358,6 +358,37 @@ single reset email synchronously, and never logs SMTP credentials, reset URLs,
 or tokens. The reset operation returns no URL after SMTP accepts delivery; a
 failed or disabled mailer returns the same reveal-once manual link instead.
 
+## OpenID Connect sign-in
+
+OpenID Connect is optional and enabled only when `GROM_OIDC_ISSUER_URL` and
+`GROM_OIDC_CLIENT_ID` are set; a confidential client also sets
+`GROM_OIDC_CLIENT_SECRET` or `GROM_OIDC_CLIENT_SECRET_FILE`. The issuer must
+use HTTPS outside the development profile and the permissive profile with
+insecure private HTTP. Discovery is lazy, so an unreachable provider never
+blocks startup or readiness.
+
+1. `GET /auth/oidc/login` (or `POST /api/v1/me/oidc-identity/link` from a
+   signed-in profile) stores digests of a single-use state and the nonce, the
+   PKCE verifier, the redirect path, and the intent in `oidc_login_attempts`, sets the HttpOnly
+   `grom_oidc` browser cookie (Path `/auth/oidc`), and redirects to the
+   provider.
+2. `GET /auth/oidc/callback` consumes the attempt, checks the browser cookie,
+   exchanges the code with the verifier, and verifies the ID token and nonce
+   through `identity/infrastructure/oidc` (go-oidc and x/oauth2).
+3. `identityapp.OIDCService` resolves the user by issuer and subject
+   (`user_oidc_identities`), links by verified email or by the profile intent,
+   optionally creates the user, applies the group mappings, and creates the
+   same server-side session as a password login.
+
+`oidc_group_mappings` map a group to the administrator role, the Viewer role,
+or a project role. Identity applies system roles itself and project grants
+through the narrow `GroupMembershipSyncer` interface implemented by the
+Projects service; grants carry `users.system_role_source` or
+`project_memberships.source` so only `oidc_group` grants are ever revoked. The
+redirect URI is always `GROM_PUBLIC_URL` plus `/auth/oidc/callback`.
+Administrators read the settings and manage mappings under
+`/api/v1/settings/oidc`. See [RBAC](rbac.md) for linking and sync rules.
+
 ## Backup and recovery
 
 Administrators create, inspect, download, and delete recovery
@@ -392,7 +423,8 @@ complete recovery flow and the distinction between accounted and physical usage.
 ## Current boundaries
 
 Grom does not provide high availability, multiple active instances, S3,
-replication, arbitrary upstream registries, organizations or teams, OIDC/SAML/LDAP,
+replication, arbitrary upstream registries, organizations or teams, SAML/LDAP,
+OpenID Connect providers configured from the UI or more than one provider,
 scanning or admission policies, subject/referrer cascade deletion, retention
 purging outside the opt-in maintenance window, scheduled or remote backups,
 audit browsing, billing, quotas, or a Kubernetes operator.

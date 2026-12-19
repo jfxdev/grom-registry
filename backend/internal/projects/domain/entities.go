@@ -22,5 +22,6 @@ type Membership struct {
 	PrincipalKind string        `json:"principalKind"`
 	PrincipalID   foundation.ID `json:"principalId"`
 	Role          string        `json:"role"`
+	Source        string        `json:"source"`
 	CreatedAt     time.Time     `json:"createdAt"`
 }

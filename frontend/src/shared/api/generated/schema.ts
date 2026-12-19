@@ -330,6 +330,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/oidc-identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getCurrentUserOIDCIdentity"];
+        put?: never;
+        post?: never;
+        /** @description Removes the signed-in user's OpenID Connect link. Refused while the account has no web password, because it would lose every sign-in method. */
+        delete: operations["unlinkCurrentUserOIDCIdentity"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/oidc-identity/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Starts an OpenID Connect authorization bound to the signed-in user. The browser follows `authorizationUrl`; the callback links the provider subject to this account regardless of its email address. */
+        post: operations["startCurrentUserOIDCLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator-only, read-only view of the deployment's OpenID Connect configuration. */
+        get: operations["getOIDCSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/oidc/group-mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listOIDCGroupMappings"];
+        put?: never;
+        post: operations["createOIDCGroupMapping"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/oidc/group-mappings/{mappingId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deleteOIDCGroupMapping"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/service-accounts": {
         parameters: {
             query?: never;
@@ -783,6 +866,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/oidc/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Redirects the browser to the configured OpenID Connect provider using the authorization code flow with PKCE. Returns 404 when OpenID Connect is not configured. */
+        get: operations["startOIDCLogin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oidc/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Provider redirect target. On success it sets the session cookie and redirects to the application; on failure it redirects to the sign-in page with a bounded `oidc_error` code. */
+        get: operations["completeOIDCLogin"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -796,6 +913,11 @@ export interface components {
             profile: "development" | "permissive" | "strict";
             /** @description True only for an explicitly opted-in permissive HTTP deployment */
             insecureHttp: boolean;
+            oidc?: components["schemas"]["DeploymentOIDC"];
+        };
+        /** @description Present only when OpenID Connect sign-in is configured. */
+        DeploymentOIDC: {
+            displayName: string;
         };
         InstallationStatus: {
             /** @enum {string} */
@@ -1022,14 +1144,70 @@ export interface components {
             /** Format: date-time */
             disabledAt?: string | null;
         };
+        OIDCAuthorization: {
+            /** Format: uri */
+            authorizationUrl: string;
+        };
+        OIDCIdentityStatus: {
+            /** @description True when OpenID Connect sign-in is configured. */
+            enabled: boolean;
+            displayName?: string;
+            linked: boolean;
+            /** @description False for accounts created by OpenID Connect that never chose a web password. */
+            passwordSet: boolean;
+            /** Format: date-time */
+            linkedAt?: string | null;
+            /** Format: date-time */
+            lastLoginAt?: string | null;
+        };
+        OIDCSettings: {
+            enabled: boolean;
+            displayName?: string;
+            /** @description Configured issuer identifier, so the operator can compare it with the provider. */
+            issuer?: string;
+            /** @description Callback URL to register with the provider. */
+            redirectUri?: string;
+            groupsClaim?: string;
+            scopes?: string[];
+            autoCreateUsers: boolean;
+            linkedUsers: number;
+        };
+        /**
+         * @description `administrator` and `viewer` set the installation role. `project` grants a role in one project. Administrator wins over viewer when a user matches both.
+         * @enum {string}
+         */
+        OIDCGroupMappingTarget: "administrator" | "viewer" | "project";
+        OIDCGroupMapping: {
+            /** Format: uuid */
+            id: string;
+            group: string;
+            target: components["schemas"]["OIDCGroupMappingTarget"];
+            project?: components["schemas"]["OIDCGroupMappingProject"];
+            role?: components["schemas"]["ProjectRole"];
+            /** Format: date-time */
+            createdAt: string;
+        };
+        OIDCGroupMappingProject: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            name: string;
+        };
+        CreateOIDCGroupMappingRequest: {
+            group: string;
+            target: components["schemas"]["OIDCGroupMappingTarget"];
+            /** @description Project slug; required only for the `project` target. */
+            project?: string;
+            role?: components["schemas"]["ProjectRole"];
+        };
         UserPage: {
             items: components["schemas"]["User"][];
             nextCursor?: string;
         };
         /** @enum {string} */
-        AuditAction: "identity.login_succeeded" | "identity.login_failed" | "identity.registry_auth_failed" | "identity.user_created" | "identity.user_promoted_to_system_admin" | "identity.user_promoted_to_system_viewer" | "identity.user_disabled" | "identity.user_updated" | "identity.user_reactivated" | "identity.service_account_created" | "identity.service_account_disabled" | "identity.access_key_created" | "identity.access_key_revoked" | "identity.user_password_changed" | "identity.user_password_reset_link_created" | "identity.user_password_reset_completed" | "projects.project_created" | "projects.project_delete_requested" | "projects.project_deleted" | "projects.membership_upserted" | "projects.membership_removed" | "registry.repository_created_from_push" | "registry.repository_created_from_pull_through" | "registry.repository_policies_updated" | "registry.repository_archived" | "registry.repository_unarchived" | "registry.repository_removed" | "registry.artifact_deletion_started" | "registry.artifact_deletion_completed" | "registry.artifact_deletion_failed" | "registry.lifecycle_preview_created" | "registry.lifecycle_run_started" | "registry.lifecycle_item_deleted" | "registry.lifecycle_item_skipped" | "registry.lifecycle_item_failed" | "registry.lifecycle_run_completed" | "registry.lifecycle_run_failed" | "platform.restore_completed" | "platform.backup_created" | "platform.backup_delete_requested" | "platform.backup_deleted" | "platform.garbage_collection_started" | "platform.garbage_collection_completed" | "platform.garbage_collection_failed";
+        AuditAction: "identity.login_succeeded" | "identity.login_failed" | "identity.registry_auth_failed" | "identity.user_created" | "identity.user_promoted_to_system_admin" | "identity.user_promoted_to_system_viewer" | "identity.user_disabled" | "identity.user_updated" | "identity.user_reactivated" | "identity.service_account_created" | "identity.service_account_disabled" | "identity.access_key_created" | "identity.access_key_revoked" | "identity.user_password_changed" | "identity.user_password_reset_link_created" | "identity.user_password_reset_completed" | "identity.user_system_role_revoked" | "identity.oidc_identity_linked" | "identity.oidc_identity_unlinked" | "identity.oidc_group_mapping_created" | "identity.oidc_group_mapping_deleted" | "projects.project_created" | "projects.project_delete_requested" | "projects.project_deleted" | "projects.membership_upserted" | "projects.membership_removed" | "registry.repository_created_from_push" | "registry.repository_created_from_pull_through" | "registry.repository_policies_updated" | "registry.repository_archived" | "registry.repository_unarchived" | "registry.repository_removed" | "registry.artifact_deletion_started" | "registry.artifact_deletion_completed" | "registry.artifact_deletion_failed" | "registry.lifecycle_preview_created" | "registry.lifecycle_run_started" | "registry.lifecycle_item_deleted" | "registry.lifecycle_item_skipped" | "registry.lifecycle_item_failed" | "registry.lifecycle_run_completed" | "registry.lifecycle_run_failed" | "platform.restore_completed" | "platform.backup_created" | "platform.backup_delete_requested" | "platform.backup_deleted" | "platform.garbage_collection_started" | "platform.garbage_collection_completed" | "platform.garbage_collection_failed";
         /** @enum {string} */
-        AuditResourceKind: "authentication" | "user" | "service_account" | "project" | "membership" | "registry_repository" | "artifact_deletion" | "lifecycle_run" | "backup" | "garbage_collection";
+        AuditResourceKind: "authentication" | "user" | "service_account" | "project" | "membership" | "registry_repository" | "artifact_deletion" | "lifecycle_run" | "backup" | "garbage_collection" | "oidc_group_mapping";
         AuditEvent: {
             /** Format: uuid */
             id: string;
@@ -1297,9 +1475,15 @@ export interface components {
             /** @description Email address for a user or registry username for a service account. */
             principalDetail: string;
             role: components["schemas"]["ProjectRole"];
+            source: components["schemas"]["MembershipSource"];
             /** Format: date-time */
             createdAt: string;
         };
+        /**
+         * @description `manual` memberships are managed in the UI or API. `oidc_group` memberships are granted by an OpenID Connect group mapping and revoked when the user leaves every mapped group; editing one makes it manual.
+         * @enum {string}
+         */
+        MembershipSource: "manual" | "oidc_group";
         SetMembershipRequest: {
             role: components["schemas"]["ProjectRole"];
         };
@@ -2268,6 +2452,163 @@ export interface operations {
             };
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getCurrentUserOIDCIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether the signed-in user is linked to the configured OpenID Connect provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCIdentityStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    unlinkCurrentUserOIDCIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Link removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    startCurrentUserOIDCLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider authorization URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCAuthorization"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getOIDCSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OpenID Connect configuration status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCSettings"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listOIDCGroupMappings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Group mappings applied on every OpenID Connect sign-in */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCGroupMapping"][];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createOIDCGroupMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOIDCGroupMappingRequest"];
+            };
+        };
+        responses: {
+            /** @description Mapping created and applied to linked users */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCGroupMapping"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteOIDCGroupMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mappingId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Mapping deleted and grants it produced revoked from linked users */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listServiceAccounts: {
@@ -3397,6 +3738,52 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
+    startOIDCLogin: {
+        parameters: {
+            query?: {
+                /** @description Relative application path to open after sign-in. */
+                redirect?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to the provider authorization endpoint, or to the sign-in page with an `oidc_error` code when sign-in is rate limited or the provider is unavailable */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    completeOIDCLogin: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to the application or the sign-in page */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
 }
 type FlattenedDeepRequired<T> = {
     [K in keyof T]-?: FlattenedDeepRequired<T[K] extends unknown[] | undefined | null ? Extract<T[K], unknown[]>[number] : T[K]>;
@@ -3425,8 +3812,9 @@ export const automationTriggerValues: ReadonlyArray<FlattenedDeepRequired<compon
 export const automationAttemptStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AutomationAttempt"]["status"]> = ["running", "completed", "partially_completed", "failed", "skipped", "waiting", "interrupted"];
 export const backupStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["BackupStatus"]> = ["starting", "quiescing", "creating", "complete", "failed"];
 export const backupOverviewPageSizeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["BackupOverview"]["pageSize"]> = [5];
-export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["identity.login_succeeded", "identity.login_failed", "identity.registry_auth_failed", "identity.user_created", "identity.user_promoted_to_system_admin", "identity.user_promoted_to_system_viewer", "identity.user_disabled", "identity.user_updated", "identity.user_reactivated", "identity.service_account_created", "identity.service_account_disabled", "identity.access_key_created", "identity.access_key_revoked", "identity.user_password_changed", "identity.user_password_reset_link_created", "identity.user_password_reset_completed", "projects.project_created", "projects.project_delete_requested", "projects.project_deleted", "projects.membership_upserted", "projects.membership_removed", "registry.repository_created_from_push", "registry.repository_created_from_pull_through", "registry.repository_policies_updated", "registry.repository_archived", "registry.repository_unarchived", "registry.repository_removed", "registry.artifact_deletion_started", "registry.artifact_deletion_completed", "registry.artifact_deletion_failed", "registry.lifecycle_preview_created", "registry.lifecycle_run_started", "registry.lifecycle_item_deleted", "registry.lifecycle_item_skipped", "registry.lifecycle_item_failed", "registry.lifecycle_run_completed", "registry.lifecycle_run_failed", "platform.restore_completed", "platform.backup_created", "platform.backup_delete_requested", "platform.backup_deleted", "platform.garbage_collection_started", "platform.garbage_collection_completed", "platform.garbage_collection_failed"];
-export const auditResourceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditResourceKind"]> = ["authentication", "user", "service_account", "project", "membership", "registry_repository", "artifact_deletion", "lifecycle_run", "backup", "garbage_collection"];
+export const oIDCGroupMappingTargetValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["OIDCGroupMappingTarget"]> = ["administrator", "viewer", "project"];
+export const auditActionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditAction"]> = ["identity.login_succeeded", "identity.login_failed", "identity.registry_auth_failed", "identity.user_created", "identity.user_promoted_to_system_admin", "identity.user_promoted_to_system_viewer", "identity.user_disabled", "identity.user_updated", "identity.user_reactivated", "identity.service_account_created", "identity.service_account_disabled", "identity.access_key_created", "identity.access_key_revoked", "identity.user_password_changed", "identity.user_password_reset_link_created", "identity.user_password_reset_completed", "identity.user_system_role_revoked", "identity.oidc_identity_linked", "identity.oidc_identity_unlinked", "identity.oidc_group_mapping_created", "identity.oidc_group_mapping_deleted", "projects.project_created", "projects.project_delete_requested", "projects.project_deleted", "projects.membership_upserted", "projects.membership_removed", "registry.repository_created_from_push", "registry.repository_created_from_pull_through", "registry.repository_policies_updated", "registry.repository_archived", "registry.repository_unarchived", "registry.repository_removed", "registry.artifact_deletion_started", "registry.artifact_deletion_completed", "registry.artifact_deletion_failed", "registry.lifecycle_preview_created", "registry.lifecycle_run_started", "registry.lifecycle_item_deleted", "registry.lifecycle_item_skipped", "registry.lifecycle_item_failed", "registry.lifecycle_run_completed", "registry.lifecycle_run_failed", "platform.restore_completed", "platform.backup_created", "platform.backup_delete_requested", "platform.backup_deleted", "platform.garbage_collection_started", "platform.garbage_collection_completed", "platform.garbage_collection_failed"];
+export const auditResourceKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["AuditResourceKind"]> = ["authentication", "user", "service_account", "project", "membership", "registry_repository", "artifact_deletion", "lifecycle_run", "backup", "garbage_collection", "oidc_group_mapping"];
 export const passwordResetDeliveryDeliveryValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PasswordResetDelivery"]["delivery"]> = ["email", "link"];
 export const passwordResetDeliveryFallbackReasonValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PasswordResetDelivery"]["fallbackReason"]> = ["smtp_delivery_failed"];
 export const principalKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PrincipalKind"]> = ["user", "service_account"];
@@ -3436,6 +3824,7 @@ export const projectUpstreamValues: ReadonlyArray<FlattenedDeepRequired<componen
 export const createProjectRequestModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreateProjectRequest"]["mode"]> = ["standard", "pull_through"];
 export const createProjectRequestUpstreamValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["CreateProjectRequest"]["upstream"]> = ["dockerhub", "ghcr"];
 export const projectRoleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ProjectRole"]> = ["reader", "writer", "admin"];
+export const membershipSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["MembershipSource"]> = ["manual", "oidc_group"];
 export const repositoryStatusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RepositoryStatus"]> = ["empty", "active", "archived"];
 export const repositoryPolicyTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["RepositoryPolicyType"]> = ["tag_protection", "immutability", "retention", "tag_naming", "manual_deletion"];
 export const repositoryCreationSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Repository"]["creationSource"]> = ["manual", "push", "reconciled", "pull_through"];

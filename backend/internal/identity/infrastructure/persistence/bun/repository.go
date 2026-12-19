@@ -111,6 +111,7 @@ func (r *Repository) PromoteUserToSystemAdmin(ctx context.Context, id foundation
 	result, err := r.db.NewUpdate().Model((*userModel)(nil)).
 		Set("is_system_admin = TRUE").
 		Set("is_system_viewer = FALSE").
+		Set("system_role_source = ?", constants.GrantSourceManual).
 		Where("id = ?", id.String()).
 		Where("disabled_at IS NULL").
 		Exec(ctx)
@@ -127,6 +128,7 @@ func (r *Repository) PromoteUserToSystemAdmin(ctx context.Context, id foundation
 func (r *Repository) PromoteUserToSystemViewer(ctx context.Context, id foundation.ID) error {
 	result, err := r.db.NewUpdate().Model((*userModel)(nil)).
 		Set("is_system_viewer = TRUE").
+		Set("system_role_source = ?", constants.GrantSourceManual).
 		Where("id = ?", id.String()).
 		Where("disabled_at IS NULL").
 		Where("is_system_admin = FALSE").
@@ -319,7 +321,10 @@ func (r *Repository) InvalidateEphemeralCredentials(ctx context.Context) error {
 		if _, err := tx.NewDelete().Model((*sessionModel)(nil)).Where("1 = 1").Exec(ctx); err != nil {
 			return err
 		}
-		_, err := tx.NewDelete().Model((*passwordResetModel)(nil)).Where("1 = 1").Exec(ctx)
+		if _, err := tx.NewDelete().Model((*passwordResetModel)(nil)).Where("1 = 1").Exec(ctx); err != nil {
+			return err
+		}
+		_, err := tx.NewDelete().Model((*oidcLoginAttemptModel)(nil)).Where("1 = 1").Exec(ctx)
 		return err
 	})
 }
@@ -538,14 +543,23 @@ func (r *Repository) TouchAPIToken(ctx context.Context, id foundation.ID) error 
 func fromUser(user *identity.User) *userModel {
 	return &userModel{
 		ID: user.ID.String(), Email: user.Email, Username: user.Username, Password: user.PasswordHash,
-		SystemAdmin: user.SystemAdmin, SystemViewer: user.SystemViewer, CreatedAt: user.CreatedAt, DisabledAt: user.DisabledAt,
+		SystemAdmin: user.SystemAdmin, SystemViewer: user.SystemViewer, RoleSource: roleSource(user.SystemRoleSource),
+		CreatedAt: user.CreatedAt, DisabledAt: user.DisabledAt,
 	}
+}
+
+func roleSource(source string) string {
+	if source == "" {
+		return constants.GrantSourceManual
+	}
+	return source
 }
 
 func toUser(model *userModel) *identity.User {
 	return &identity.User{
 		ID: foundation.ID(model.ID), Email: model.Email, Username: model.Username, PasswordHash: model.Password,
-		SystemAdmin: model.SystemAdmin, SystemViewer: model.SystemViewer, CreatedAt: model.CreatedAt, DisabledAt: model.DisabledAt,
+		SystemAdmin: model.SystemAdmin, SystemViewer: model.SystemViewer, SystemRoleSource: roleSource(model.RoleSource),
+		CreatedAt: model.CreatedAt, DisabledAt: model.DisabledAt,
 	}
 }
 

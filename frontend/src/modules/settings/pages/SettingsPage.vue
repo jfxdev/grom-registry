@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OIDCGroupMappings from '@/modules/settings/components/OIDCGroupMappings.vue'
 import { getGarbageCollectionOverview, getInstallationDiagnostics, runGarbageCollection } from '@/modules/settings/api/settings'
 import { AutomationScheduleSummary } from '@/shared/components/registry'
 import { Badge } from '@/shared/components/ui/badge'
@@ -121,6 +122,8 @@ const availabilityLabel = (status: string) => status === 'current' ? 'Current' :
         </Card>
       </section>
     </template>
+
+    <OIDCGroupMappings />
   </main>
 </template>
 

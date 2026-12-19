@@ -208,7 +208,7 @@ func TestAdministrativePagesFilterAndAdvanceWithKeysets(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		db := openSQLiteRepositoryTestDB(t)
 		for _, statement := range []string{
-			`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
+			`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, system_role_source TEXT NOT NULL DEFAULT 'manual', created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
 			`CREATE TABLE service_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL, description TEXT NOT NULL, created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
 		} {
 			if _, err := db.ExecContext(ctx, statement); err != nil {
@@ -288,7 +288,7 @@ func TestDisableUserRevokesSessionsAtomically(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLiteRepositoryTestDB(t)
 	for _, statement := range []string{
-		`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
+		`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, system_role_source TEXT NOT NULL DEFAULT 'manual', created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
 		`CREATE TABLE sessions (id TEXT PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, secret_hash TEXT NOT NULL, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL)`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
@@ -339,7 +339,7 @@ func TestDisableUserRevokesSessionsAtomically(t *testing.T) {
 func TestPromoteUserToSystemAdmin(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLiteRepositoryTestDB(t)
-	if _, err := db.ExecContext(ctx, `CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`); err != nil {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, system_role_source TEXT NOT NULL DEFAULT 'manual', created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	repository := New(db)
@@ -387,7 +387,7 @@ func TestReactivateUserDoesNotTouchSessions(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLiteRepositoryTestDB(t)
 	for _, statement := range []string{
-		`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
+		`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL, username TEXT NOT NULL, password_hash TEXT NOT NULL, is_system_admin BOOLEAN NOT NULL, is_system_viewer BOOLEAN NOT NULL DEFAULT FALSE, system_role_source TEXT NOT NULL DEFAULT 'manual', created_at TIMESTAMP NOT NULL, disabled_at TIMESTAMP NULL)`,
 		`CREATE TABLE sessions (id TEXT PRIMARY KEY, public_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, secret_hash TEXT NOT NULL, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL)`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
@@ -627,6 +627,12 @@ func TestInvalidateEphemeralCredentialsDeletesBothTablesAndRollsBack(t *testing.
 			secret_hash TEXT NOT NULL, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL,
 			used_at TIMESTAMP NULL, purpose TEXT NOT NULL DEFAULT 'password_reset'
 		)`,
+		`CREATE TABLE oidc_login_attempts (
+			id TEXT PRIMARY KEY, state_hash TEXT NOT NULL UNIQUE, browser_hash TEXT NOT NULL,
+			nonce_hash TEXT NOT NULL, code_verifier TEXT NOT NULL, redirect_path TEXT NOT NULL,
+			intent TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL
+		)`,
 		`INSERT INTO users (id) VALUES ('user')`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
@@ -648,6 +654,12 @@ func TestInvalidateEphemeralCredentialsDeletesBothTablesAndRollsBack(t *testing.
 			"reset-"+suffix, "reset-public-"+suffix, now, now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO oidc_login_attempts (id, state_hash, browser_hash, nonce_hash, code_verifier, redirect_path, intent, created_at, expires_at)
+			 VALUES (?, ?, 'b', 'n', 'v', '/', 'login', ?, ?)`,
+			"attempt-"+suffix, "state-"+suffix, now, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assertCounts := func(sessions, resets int) {
 		t.Helper()
@@ -657,6 +669,13 @@ func TestInvalidateEphemeralCredentialsDeletesBothTablesAndRollsBack(t *testing.
 		}
 		if err := db.NewSelect().Table("password_reset_tokens").ColumnExpr("count(*)").Scan(ctx, &resetCount); err != nil {
 			t.Fatal(err)
+		}
+		var attemptCount int
+		if err := db.NewSelect().Table("oidc_login_attempts").ColumnExpr("count(*)").Scan(ctx, &attemptCount); err != nil {
+			t.Fatal(err)
+		}
+		if attemptCount != resets {
+			t.Fatalf("unexpected OpenID Connect attempt count: %d", attemptCount)
 		}
 		if sessionCount != sessions || resetCount != resets {
 			t.Fatalf("unexpected credential counts: sessions=%d resets=%d", sessionCount, resetCount)

@@ -311,6 +311,38 @@ and falls back to a manual reveal-once link if the SMTP transaction fails.
 Keep SMTP credentials only in the deployment environment or secret manager.
 Grom never exposes them through the UI or API.
 
+### Optional OpenID Connect sign-in
+
+Grom can sign people in through an OpenID Connect provider such as Pocket ID,
+Authelia, Authentik, Keycloak, or Dex, in addition to email and password.
+Leave all `GROM_OIDC_*` variables unset to keep password-only sign-in.
+
+1. Create an OIDC client in the provider with the callback URL
+   `<GROM_PUBLIC_URL>/auth/oidc/callback`. Grom always uses PKCE, so a public
+   client works; a confidential client also needs its secret.
+2. Set `GROM_OIDC_ISSUER_URL` and `GROM_OIDC_CLIENT_ID`, plus either
+   `GROM_OIDC_CLIENT_SECRET` or `GROM_OIDC_CLIENT_SECRET_FILE`. Optionally set
+   `GROM_OIDC_DISPLAY_NAME` (the sign-in button label), `GROM_OIDC_SCOPES`
+   (default `openid email profile groups`), `GROM_OIDC_GROUPS_CLAIM` (default
+   `groups`), and `GROM_OIDC_AUTO_CREATE_USERS=true` to create unknown users on
+   their first sign-in. The issuer must use HTTPS outside the `development`
+   profile and opted-in private HTTP in the `permissive` profile.
+3. Restart Grom. The sign-in page shows **Continue with <display name>**.
+
+Existing accounts are linked automatically when the provider reports a
+verified email equal to the Grom email. Otherwise, including for the bootstrap
+administrator, sign in with the password and use **Link** in the profile's
+Single sign-on card. Linked users keep their password; an account created by
+single sign-on has none until an administrator sends a reset link.
+
+Administrators map provider groups to the Grom administrator role, the Viewer
+role, or a Reader, Writer, or Admin role in one project under **Installation >
+Single sign-on**. Mappings are applied at every sign-in. Grom revokes only the
+grants it made from a mapping; manually assigned roles are never changed, and
+the last active administrator is never demoted. Keep the client secret only in
+the deployment environment or secret manager: Grom never stores it in the
+database, backups, logs, or API responses.
+
 ## Operations
 
 ### Backup and recovery

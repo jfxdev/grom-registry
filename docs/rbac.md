@@ -18,12 +18,13 @@ short-lived registry JWT.
 
 | Principal | Purpose | Authentication |
 |---|---|---|
-| Regular user | Human access to the UI and actions granted through project membership. | Email and web password. |
-| Administrator | Global administration and access to every project. | Email and web password. |
-| Viewer | Installation-level read-only user who can see only explicitly assigned projects. | Email and web password; an optional profile token for pulls and MCP metadata reads. |
+| Regular user | Human access to the UI and actions granted through project membership. | Email and web password, or optional OpenID Connect single sign-on. |
+| Administrator | Global administration and access to every project. | Email and web password, or optional OpenID Connect single sign-on. |
+| Viewer | Installation-level read-only user who can see only explicitly assigned projects. | Email and web password, or optional OpenID Connect single sign-on; an optional profile token for pulls and MCP metadata reads. |
 | Service account | CI/CD, agents, and other registry automation. | Registry username and access key; the key alone as an MCP bearer credential. |
 
-A web password never works at the registry-token or MCP endpoint. A
+A web password or an OpenID Connect sign-in never works at the registry-token
+or MCP endpoint. A
 service-account access key is never a web-login credential, and a web session
 never authenticates the MCP endpoint.
 
@@ -67,6 +68,7 @@ the global read-only account restrictions described here.
 | View live installation diagnostics | Yes | No | No | No |
 | Create, download, or delete a local backup | Yes | No | No | No |
 | Run Distribution garbage collection | Yes | No | No | No |
+| View single sign-on settings and manage group mappings | Yes | No | No | No |
 | Manage project memberships | Yes | Yes, in that project | No | No |
 | Create, archive, unarchive, or remove logical repositories | Yes | Yes, in that project | No | No |
 | Change policies, delete artifacts, or run retention | Yes | Yes, in that project | No | No |
@@ -75,7 +77,9 @@ the global read-only account restrictions described here.
 | View the garbage-collection schedule and history | Yes | No | No | No |
 
 Every signed-in user can see their own profile and change their own password
-after providing the current password.
+after providing the current password. When OpenID Connect is configured, every
+signed-in user, Viewers included, can also link or unlink their own provider
+identity from the profile.
 
 ## User lifecycle
 
@@ -120,6 +124,68 @@ Cookie-authenticated mutations require an allowed Origin. Requests that have a
 session cookie but no Origin are rejected. Failed logins are rate-limited by
 resolved client address. Passwords, session secrets, and reset secrets are
 stored as Argon2id hashes.
+
+## OpenID Connect single sign-on
+
+Single sign-on is optional and configured only through deployment environment
+variables (`GROM_OIDC_*`). It is a second way to create the same opaque web
+session as a password login; it never creates registry or MCP credentials.
+
+- Grom uses the authorization-code flow with PKCE (S256) and a nonce. Each
+  attempt has a single-use state stored only as a hash, expires after 10
+  minutes, and is bound to the starting browser through the HttpOnly
+  `grom_oidc` cookie, whose value is also stored only as a hash. The nonce is
+  stored only as a digest and compared with the ID token's nonce.
+- The ID token signature, issuer, audience, expiry, and nonce are verified.
+  Missing email or group claims are read from the userinfo endpoint, whose
+  subject must match the ID token.
+- A linked identity is matched by issuer and subject. The first sign-in links
+  an existing account only when the provider marks the email as verified and
+  the account is not already linked to that issuer. Any signed-in user can link
+  explicitly from their profile instead; that flow is bound to the user who
+  started it, so it works even when the provider email differs or is unverified.
+  This is the recommended way for the bootstrap administrator to enable single
+  sign-on for their account.
+- Unknown identities are refused unless `GROM_OIDC_AUTO_CREATE_USERS=true`,
+  which creates an active regular user without a web password. Disabled users
+  are always refused; sign-in never reactivates an account.
+- A user can unlink their identity only while they also have a web password, so
+  an account never loses its last sign-in method. Unlinking first revokes
+  every group grant and only then removes the link, so a failure leaves the
+  account linked and a retry finishes the revocation.
+- OpenID Connect sign-in shares the login failure limiter and is drained by
+  backup quiescence. Failures are audited as `identity.login_failed` with
+  `method: oidc`; the client secret, codes, tokens, state, nonce, and provider
+  response text are never logged, returned, or audited. A link, account, or
+  grant committed before a later failure is still audited.
+
+### Group mappings
+
+An administrator maps a provider group to the Grom administrator role, the
+Viewer role, or a Reader, Writer, or Admin membership of one project. The
+mappings are applied to the groups the provider sends at every sign-in, and to
+every linked user's last known groups when a mapping is created or deleted.
+
+- A grant made by a mapping is recorded with source `oidc_group`. Grom revokes
+  it when the user leaves the group or the mapping is deleted.
+- Roles assigned manually (source `manual`), including the bootstrap
+  administrator, are never changed or revoked by a mapping. An administrator
+  who changes a group-granted project role or promotes a group-granted user
+  turns that grant into a manual one.
+- Administrator beats Viewer. For a project, the highest matched role wins.
+- Group sync never demotes the last active administrator; the skipped
+  revocation is logged and the next sync retries it.
+- A mapping change is applied to every linked user first and stored only when
+  all of them were updated. Otherwise the change is reverted, the API answers
+  `503 oidc_sync_incomplete`, and the request can be retried; the attempted
+  and reverted grants are audited.
+- Sign-in, profile linking, unlinking, and mapping changes apply groups one at
+  a time in the Grom process, reading the current link and groups, so a stale
+  sync never restores grants another change revoked.
+- Deleting a project deletes its mappings. Changes are audited as
+  `projects.membership_upserted`, `projects.membership_removed`,
+  `identity.user_promoted_to_system_admin`, `identity.user_promoted_to_system_viewer`,
+  and `identity.user_system_role_revoked` with `source: oidc_group`.
 
 ## Service accounts and keys
 
@@ -288,6 +354,7 @@ projects' names and sizes.
 | Area | Path |
 |---|---|
 | Identities, sessions, and credentials | backend/internal/identity/ |
+| OpenID Connect sign-in and group mappings | backend/internal/identity/application/oidc.go, backend/internal/identity/infrastructure/oidc/, and backend/internal/httpapi/oidc.go |
 | Roles, memberships, and access decisions | backend/internal/projects/ |
 | JWT grants and registry gateway | backend/internal/registry/application/token_service.go and backend/internal/registry/infrastructure/distribution/ |
 | HTTP routes and application layer | backend/internal/httpapi/ |
