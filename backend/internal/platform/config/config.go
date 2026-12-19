@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/mail"
 	"net/netip"
@@ -51,6 +52,17 @@ type Config struct {
 	PullThroughCredentials    map[string]UpstreamCredential
 	PullThroughMaxImports     int
 	Automation                AutomationConfig
+	Metrics                   MetricsConfig
+}
+
+// MetricsConfig controls the optional Prometheus listener. It is disabled
+// unless GROM_METRICS_ENABLED=true and always binds a dedicated address, never
+// the public listener. AuthToken is deployment configuration only: it is never
+// persisted, logged, or exposed.
+type MetricsConfig struct {
+	Enabled   bool
+	Address   string
+	AuthToken string
 }
 
 // AutomationConfig controls Grom's background maintenance. Both jobs are off
@@ -145,8 +157,13 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	httpAddress := env("GROM_HTTP_ADDRESS", ":8080")
+	metrics, err := metricsConfigFromEnv(deploymentProfile, httpAddress)
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
-		HTTPAddress:               env("GROM_HTTP_ADDRESS", ":8080"),
+		HTTPAddress:               httpAddress,
 		DatabaseURL:               env("GROM_DATABASE_URL", "sqlite://"+dataDir+"/grom.db"),
 		RegistryURL:               env("GROM_REGISTRY_URL", "http://distribution:5000"),
 		PublicURL:                 strings.TrimRight(env("GROM_PUBLIC_URL", "http://localhost:8080"), "/"),
@@ -173,6 +190,7 @@ func Load() (Config, error) {
 		PullThroughCredentials:    pullThroughCredentials,
 		PullThroughMaxImports:     pullThroughMaxImports,
 		Automation:                automation,
+		Metrics:                   metrics,
 	}
 	if cfg.BootstrapEmail == "" || cfg.BootstrapUsername == "" || cfg.BootstrapPassword == "" {
 		return Config{}, fmt.Errorf("bootstrap administrator credentials cannot be empty")
@@ -213,6 +231,98 @@ func automationConfigFromEnv() (AutomationConfig, error) {
 		WindowDuration: duration,
 		WindowTimezone: strings.TrimSpace(env("GROM_MAINTENANCE_WINDOW_TIMEZONE", "UTC")),
 	}, nil
+}
+
+func metricsConfigFromEnv(profile DeploymentProfile, httpAddress string) (MetricsConfig, error) {
+	enabled, err := strictBoolEnv("GROM_METRICS_ENABLED", false)
+	if err != nil {
+		return MetricsConfig{}, err
+	}
+	address := strings.TrimSpace(os.Getenv("GROM_METRICS_ADDRESS"))
+	token := os.Getenv("GROM_METRICS_AUTH_TOKEN")
+	tokenFile := strings.TrimSpace(os.Getenv("GROM_METRICS_AUTH_TOKEN_FILE"))
+	if !enabled {
+		if address != "" || token != "" || tokenFile != "" {
+			return MetricsConfig{}, fmt.Errorf("GROM_METRICS_ENABLED=true is required when metrics settings are configured")
+		}
+		return MetricsConfig{}, nil
+	}
+	if address == "" {
+		address = constants.DefaultMetricsAddress
+	}
+	metricsPort, err := listenPort(address)
+	if err != nil {
+		return MetricsConfig{}, fmt.Errorf("GROM_METRICS_ADDRESS must be host:port with a port between 1 and 65535")
+	}
+	if httpPort, httpErr := listenPort(httpAddress); httpErr == nil && httpPort == metricsPort {
+		return MetricsConfig{}, fmt.Errorf("GROM_METRICS_ADDRESS must use a different port from GROM_HTTP_ADDRESS")
+	}
+	if token != "" && tokenFile != "" {
+		return MetricsConfig{}, fmt.Errorf("configure only one of GROM_METRICS_AUTH_TOKEN and GROM_METRICS_AUTH_TOKEN_FILE")
+	}
+	if tokenFile != "" {
+		token, err = readMetricsTokenFile(tokenFile)
+		if err != nil {
+			return MetricsConfig{}, err
+		}
+	}
+	if token != "" {
+		if err := validateMetricsToken(token); err != nil {
+			return MetricsConfig{}, err
+		}
+	} else if profile == DeploymentProfileStrict {
+		return MetricsConfig{}, fmt.Errorf("strict profile requires GROM_METRICS_AUTH_TOKEN or GROM_METRICS_AUTH_TOKEN_FILE when GROM_METRICS_ENABLED=true")
+	}
+	return MetricsConfig{Enabled: true, Address: address, AuthToken: token}, nil
+}
+
+func listenPort(address string) (int, error) {
+	_, rawPort, err := net.SplitHostPort(address)
+	if err != nil {
+		return 0, err
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid port")
+	}
+	return port, nil
+}
+
+// readMetricsTokenFile reads a Docker or Kubernetes secret file. Errors never
+// include the file contents. One trailing line ending is removed because
+// secret files are commonly written with a final newline.
+func readMetricsTokenFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be opened")
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must be a regular file")
+	}
+	content, err := io.ReadAll(io.LimitReader(file, constants.MaxMetricsAuthTokenLength+3))
+	if err != nil {
+		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE could not be read")
+	}
+	token := strings.TrimSuffix(strings.TrimSuffix(string(content), "\n"), "\r")
+	if token == "" {
+		return "", fmt.Errorf("GROM_METRICS_AUTH_TOKEN_FILE must not be empty")
+	}
+	return token, nil
+}
+
+func validateMetricsToken(token string) error {
+	if len(token) < constants.MinMetricsAuthTokenLength || len(token) > constants.MaxMetricsAuthTokenLength {
+		return fmt.Errorf("the metrics auth token must be between %d and %d characters",
+			constants.MinMetricsAuthTokenLength, constants.MaxMetricsAuthTokenLength)
+	}
+	for index := 0; index < len(token); index++ {
+		if token[index] < 0x21 || token[index] > 0x7e {
+			return fmt.Errorf("the metrics auth token must contain only visible ASCII characters")
+		}
+	}
+	return nil
 }
 
 func pullThroughCredentialsFromEnv() (map[string]UpstreamCredential, error) {

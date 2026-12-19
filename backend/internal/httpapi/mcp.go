@@ -7,6 +7,7 @@ import (
 
 	"github.com/jfxdev/grom/backend/internal/constants"
 	"github.com/jfxdev/grom/backend/internal/mcp"
+	"github.com/jfxdev/grom/backend/internal/platform/telemetry"
 	registryapp "github.com/jfxdev/grom/backend/internal/registry/application"
 )
 
@@ -45,6 +46,7 @@ func (s *Server) requireAPITokenBearer(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		limiterKey := authenticationLimiterKey(r)
 		if allowed, retryAfter := s.registryLimiter.allow(limiterKey, time.Now()); !allowed {
+			s.metrics.AuthRateLimited(telemetry.ChannelMCP)
 			writeRateLimitError(w, r, retryAfter)
 			return
 		}
@@ -64,7 +66,11 @@ func (s *Server) requireAPITokenBearer(next http.Handler) http.Handler {
 }
 
 func (s *Server) rejectMCPAuthentication(w http.ResponseWriter, r *http.Request, limiterKey, reason, message string) {
-	s.registryLimiter.failure(limiterKey, time.Now())
+	metricsReason := telemetry.ReasonInvalidCredentials
+	if reason == "missing_bearer_token" {
+		metricsReason = telemetry.ReasonMissingCredentials
+	}
+	s.recordAuthenticationFailure(s.registryLimiter, telemetry.LimiterRegistry, limiterKey, telemetry.ChannelMCP, metricsReason)
 	_ = s.recordAudit(r, anonymousPrincipal(), constants.AuditRegistryAuthFailed, constants.AuditResourceAuthentication, "", map[string]any{"reason": reason, "channel": "mcp"})
 	w.Header().Set("WWW-Authenticate", `Bearer realm="`+constants.MCPAuthRealm+`"`)
 	writeError(w, r, http.StatusUnauthorized, "unauthenticated", message)

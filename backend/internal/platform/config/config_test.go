@@ -432,4 +432,13 @@ func setRequiredEnvironment(t *testing.T) {
 	t.Setenv("GROM_PULL_THROUGH_DOCKERHUB_PASSWORD", "")
 	t.Setenv("GROM_PULL_THROUGH_GHCR_USERNAME", "")
 	t.Setenv("GROM_PULL_THROUGH_GHCR_PASSWORD", "")
+	for _, key := range []string{
+		"GROM_METRICS_ENABLED", "GROM_METRICS_ADDRESS",
+		"GROM_METRICS_AUTH_TOKEN", "GROM_METRICS_AUTH_TOKEN_FILE",
+	} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

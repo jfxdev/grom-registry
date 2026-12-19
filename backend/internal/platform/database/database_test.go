@@ -152,6 +152,9 @@ func TestInspectReportsCurrentPendingAndUnavailableSQLite(t *testing.T) {
 	if !current.Available || current.Kind != SQLite || current.Migration.Status != MigrationCurrent || current.Migration.AppliedVersion == "" || current.Migration.AppliedAt == nil {
 		t.Fatalf("unexpected current diagnostics: %#v", current)
 	}
+	if expected := len(appmigrations.Collection.Sorted()); current.Migration.AppliedCount != expected {
+		t.Fatalf("expected %d applied migrations, got %d", expected, current.Migration.AppliedCount)
+	}
 	if _, err := db.ExecContext(ctx, "DELETE FROM bun_migrations WHERE name = ?", current.Migration.AppliedVersion); err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +198,9 @@ func TestInspectReadsPostgresMigrationStateWithoutSharedTables(t *testing.T) {
 	state := Inspect(ctx, db, kind)
 	if !state.Available || state.Kind != Postgres || state.Migration.Status != MigrationCurrent || state.Migration.AppliedVersion == "" || state.Migration.AppliedAt == nil {
 		t.Fatalf("unexpected postgres diagnostics: %#v", state)
+	}
+	if expected := len(appmigrations.Collection.Sorted()); state.Migration.AppliedCount != expected {
+		t.Fatalf("expected %d applied migrations, got %d", expected, state.Migration.AppliedCount)
 	}
 }
 

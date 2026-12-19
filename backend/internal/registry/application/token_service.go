@@ -33,6 +33,16 @@ type TokenService struct {
 	issuer       string
 	service      string
 	ttl          time.Duration
+	scopeDecided ScopeDecisionObserver
+}
+
+// ScopeDecisionObserver receives each repository action requested in an issued
+// token and whether the token grants it. It must not block.
+type ScopeDecisionObserver func(action string, granted bool)
+
+type scopeDecision struct {
+	action  string
+	granted bool
 }
 
 func NewTokenService(projects *projectapp.Service, repositories *RepositoryService, signer *signing.Signer, ttl time.Duration) *TokenService {
@@ -42,12 +52,19 @@ func NewTokenService(projects *projectapp.Service, repositories *RepositoryServi
 	}
 }
 
+// SetScopeDecisionObserver installs an optional observer. Call it during
+// startup, before the service handles requests.
+func (s *TokenService) SetScopeDecisionObserver(observer ScopeDecisionObserver) {
+	s.scopeDecided = observer
+}
+
 func (s *TokenService) Issue(ctx context.Context, subject string, principal foundation.PrincipalRef, service string, scopes []string) (string, int, time.Time, error) {
 	if service == "" {
 		service = s.service
 	}
 	requested := splitScopeParameters(scopes)
 	access := make([]Access, 0, len(requested))
+	var decisions []scopeDecision
 	for _, raw := range requested {
 		resourceType, name, actions, ok := parseScope(raw)
 		if !ok || resourceType != "repository" {
@@ -59,15 +76,18 @@ func (s *TokenService) Issue(ctx context.Context, subject string, principal foun
 		}
 		if containsAction(allowed, constants.RegistryActionPush) && !s.repositoryCanReceivePush(ctx, name) {
 			if err := s.ensureRepositoryForPush(ctx, name, principal); err != nil {
-				if errors.Is(err, ErrRepositoryArchived) {
-					allowed = withoutAction(allowed, constants.RegistryActionPush)
-					access = append(access, Access{Type: resourceType, Name: name, Actions: allowed})
-					continue
+				if !errors.Is(err, ErrRepositoryArchived) {
+					return "", 0, time.Time{}, err
 				}
-				return "", 0, time.Time{}, err
+				allowed = withoutAction(allowed, constants.RegistryActionPush)
 			}
 		}
 		access = append(access, Access{Type: resourceType, Name: name, Actions: allowed})
+		if s.scopeDecided != nil {
+			for _, action := range actions {
+				decisions = append(decisions, scopeDecision{action: action, granted: containsAction(allowed, action)})
+			}
+		}
 	}
 	now := time.Now().UTC()
 	expires := now.Add(s.ttl)
@@ -80,6 +100,11 @@ func (s *TokenService) Issue(ctx context.Context, subject string, principal foun
 		},
 	}
 	token, err := s.signer.Sign(claims)
+	if err == nil {
+		for _, decision := range decisions {
+			s.scopeDecided(decision.action, decision.granted)
+		}
+	}
 	return token, int(s.ttl.Seconds()), now, err
 }
 
@@ -176,6 +201,24 @@ func (s *TokenService) HasAccess(rawToken, repository, action string) bool {
 		return false
 	}
 	return claimsHasAccess(&claims, repository, action)
+}
+
+// GrantedProject returns the project slug of repository when rawToken is a
+// valid Grom registry token granting at least one action on exactly that
+// repository, and "" otherwise. Metrics use it so that only projects proven by
+// a signed grant become label values.
+func (s *TokenService) GrantedProject(rawToken, repository string) string {
+	var claims RegistryClaims
+	if err := s.signer.Verify(rawToken, &claims, s.issuer, s.service); err != nil {
+		return ""
+	}
+	for _, access := range claims.Access {
+		if access.Type == "repository" && access.Name == repository && len(access.Actions) > 0 {
+			project, _, _ := strings.Cut(repository, "/")
+			return project
+		}
+	}
+	return ""
 }
 
 func (s *TokenService) Subject(rawToken string) (string, bool) {

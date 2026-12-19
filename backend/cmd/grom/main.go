@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/jfxdev/grom/backend/internal/platform/diagnostics"
 	"github.com/jfxdev/grom/backend/internal/platform/maintenance"
 	"github.com/jfxdev/grom/backend/internal/platform/registrymaintenance"
+	"github.com/jfxdev/grom/backend/internal/platform/telemetry"
 	projectapp "github.com/jfxdev/grom/backend/internal/projects/application"
 	projectstore "github.com/jfxdev/grom/backend/internal/projects/infrastructure/persistence/bun"
 	registryapp "github.com/jfxdev/grom/backend/internal/registry/application"
@@ -75,6 +77,18 @@ func run(logger *slog.Logger) error {
 	}()
 	if err := database.MigrateWithDatabaseURL(ctx, db, databaseKind, cfg.DatabaseURL, cfg.MigrationLockWait, logger); err != nil {
 		return err
+	}
+	var metrics *telemetry.Metrics
+	if cfg.Metrics.Enabled {
+		metrics = telemetry.New(version)
+		migrationState := database.Inspect(ctx, db, databaseKind).Migration
+		metrics.RegisterDatabase(db.DB, string(databaseKind), migrationState.AppliedVersion, migrationState.AppliedCount)
+		if cfg.Metrics.AuthToken == "" {
+			logger.Warn(
+				"metrics endpoint has no bearer token; restrict network access to it or set GROM_METRICS_AUTH_TOKEN",
+				"deployment_profile", cfg.DeploymentProfile, "metrics_address", cfg.Metrics.Address,
+			)
+		}
 	}
 
 	identityRepository := identitystore.New(db)
@@ -179,6 +193,9 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	registryTokens := registryapp.NewTokenService(projectService, repositoryService, signer, cfg.RegistryTokenTTL)
+	if metrics != nil {
+		registryTokens.SetScopeDecisionObserver(metrics.TokenScopeAction)
+	}
 	distributionClient, err := distribution.NewClient(cfg.RegistryURL, registryTokens)
 	if err != nil {
 		return err
@@ -261,7 +278,7 @@ func run(logger *slog.Logger) error {
 			TrustedProxies: cfg.TrustedProxies, AuthFailureLimit: cfg.AuthFailureLimit,
 			AuthFailureWindow: cfg.AuthFailureWindow, AuthBlockDuration: cfg.AuthBlockDuration,
 		},
-		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector},
+		httpapi.OperationalOptions{Backups: backupManager, Maintenance: maintenanceController, Database: string(databaseKind), RegistryMaintenance: registryMaintenanceClient, Diagnostics: diagnosticsService, PasswordResetMailer: passwordResetMailer, Version: version, Automation: scheduler, GarbageCollector: garbageCollector, Metrics: metrics},
 	)
 	if err != nil {
 		return err
@@ -271,7 +288,26 @@ func run(logger *slog.Logger) error {
 		Addr: cfg.HTTPAddress, Handler: apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 	}
-	serverErrors := make(chan error, 1)
+	serverErrors := make(chan error, 2)
+	var metricsServer *http.Server
+	if metrics != nil {
+		metricsServer = &http.Server{
+			Addr: cfg.Metrics.Address, Handler: metrics.Handler(cfg.Metrics.AuthToken),
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+			WriteTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second,
+		}
+		metricsListener, err := net.Listen("tcp", cfg.Metrics.Address)
+		if err != nil {
+			return fmt.Errorf("listen for metrics: %w", err)
+		}
+		go func() {
+			logger.Info("metrics endpoint is listening", "address", cfg.Metrics.Address,
+				"path", constants.MetricsPath, "authenticated", cfg.Metrics.AuthToken != "")
+			if err := metricsServer.Serve(metricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serverErrors <- fmt.Errorf("metrics server: %w", err)
+			}
+		}()
+	}
 	go func() {
 		logger.Info(
 			"grom is ready",
@@ -293,6 +329,9 @@ func run(logger *slog.Logger) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
+		if metricsServer != nil {
+			_ = metricsServer.Shutdown(shutdownCtx)
+		}
 		err := httpServer.Shutdown(shutdownCtx)
 		select {
 		case <-schedulerDone:
@@ -301,6 +340,9 @@ func run(logger *slog.Logger) error {
 		}
 		return err
 	case err := <-serverErrors:
+		if metricsServer != nil {
+			_ = metricsServer.Close()
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

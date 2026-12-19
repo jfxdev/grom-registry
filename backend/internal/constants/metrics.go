@@ -1,0 +1,19 @@
+package constants
+
+const (
+	// MetricsPath is served only by the dedicated metrics listener. The public
+	// listener answers it with a JSON 404.
+	MetricsPath           = "/metrics"
+	MetricsAuthRealm      = "grom-metrics"
+	DefaultMetricsAddress = ":9464"
+	// Scrape tokens are compared as SHA-256 digests in constant time; the bounds
+	// keep them header-safe and long enough to resist guessing.
+	MinMetricsAuthTokenLength = 32
+	MaxMetricsAuthTokenLength = 4096
+	// MaxMetricsProjectLabels bounds the distinct project label values a
+	// process can create. Further projects share MetricsOverflowProject.
+	MaxMetricsProjectLabels = 1000
+	MetricsOverflowProject  = "_other"
+	MetricsScrapeTimeoutSec = 10
+	MetricsMaxScrapes       = 4
+)
