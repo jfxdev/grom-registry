@@ -266,6 +266,16 @@ return only component health and safe operational metadata; connection strings,
 filesystem paths, certificates, private keys, credentials, and raw dependency
 errors are never returned.
 
+The optional Prometheus listener has no principal and no role. It is reachable
+only on the dedicated metrics address, never through the public listener. It
+is protected by the network and, when configured, by a static bearer token
+from `GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE`. The `strict`
+profile requires that token. The token is deployment configuration: it is not
+an access key, it is not stored in the database or backups, it never
+authenticates `/api/v1`, `/auth/token`, `/v2`, or `/mcp`, and it is never
+logged. Metrics expose project slugs and aggregate counts, never usernames,
+credentials, tags, digests, or client addresses.
+
 ## Implementation reference
 
 | Area | Path |
@@ -275,6 +285,7 @@ errors are never returned.
 | JWT grants and registry gateway | backend/internal/registry/application/token_service.go and backend/internal/registry/infrastructure/distribution/ |
 | HTTP routes and application layer | backend/internal/httpapi/ |
 | MCP bearer authentication, metadata and retention configuration | backend/internal/httpapi/mcp.go and backend/internal/mcp/ |
+| Metrics listener and scrape-token check | backend/internal/platform/telemetry/ |
 | Public contract | backend/api/openapi.yaml |
 | Generated frontend types | frontend/src/shared/api/generated/ |
 

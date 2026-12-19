@@ -6,12 +6,15 @@ image_tag="grom-registry:smoke-${project_name}"
 maintenance_image_tag="grom-registry-maintenance:smoke-${project_name}"
 compose_file="deploy/compose/docker-compose.yml"
 bootstrap_password="smoke-production-password"
+metrics_token="smoke-metrics-$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
 
 compose() {
   GROM_IMAGE="${image_tag}" \
   GROM_REGISTRY_MAINTENANCE_IMAGE="${maintenance_image_tag}" \
   GROM_HTTP_PORT=0 \
   GROM_BOOTSTRAP_ADMIN_PASSWORD="${bootstrap_password}" \
+  GROM_METRICS_ENABLED=true \
+  GROM_METRICS_AUTH_TOKEN="${metrics_token}" \
   docker compose --project-name "${project_name}" -f "${compose_file}" "$@"
 }
 
@@ -68,3 +71,29 @@ if ! grep --quiet --extended-regexp '^HTTP/[0-9.]+ 401([[:space:]]|$)' <<<"${mcp
   echo "MCP endpoint did not require a bearer access key" >&2
   exit 1
 fi
+
+metrics_status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://${endpoint}/metrics")"
+if [[ "${metrics_status}" != "404" ]]; then
+  echo "the public listener must not serve /metrics; got HTTP ${metrics_status}" >&2
+  exit 1
+fi
+
+if compose exec -T grom wget -q -O /dev/null "http://127.0.0.1:9464/metrics" >/dev/null 2>&1; then
+  echo "metrics endpoint accepted a scrape without the bearer token" >&2
+  exit 1
+fi
+
+metrics_body="$(compose exec -T grom wget -q -O - \
+  --header "Authorization: Bearer ${metrics_token}" "http://127.0.0.1:9464/metrics")"
+for metric in grom_build_info grom_database_info grom_database_migrations_applied go_sql_open_connections; do
+  if ! grep --quiet "^${metric}" <<<"${metrics_body}"; then
+    echo "metrics endpoint did not expose ${metric}" >&2
+    exit 1
+  fi
+done
+for secret in "${metrics_token}" "${bootstrap_password}"; do
+  if grep --quiet --fixed-strings "${secret}" <<<"${metrics_body}"; then
+    echo "metrics exposition contains a secret" >&2
+    exit 1
+  fi
+done

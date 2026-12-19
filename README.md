@@ -41,6 +41,7 @@ web interface for access, images, and recovery.
 - [Operations](#operations)
   - [Backup and recovery](#backup-and-recovery)
   - [Scheduled maintenance](#scheduled-maintenance)
+  - [Prometheus metrics](#prometheus-metrics)
   - [Releases and upgrades](#releases-and-upgrades)
 - [Compatibility policy](#compatibility-policy)
 - [Development](#development)
@@ -64,6 +65,7 @@ web interface for access, images, and recovery.
 - Live-versus-historical repository inventory, safe image-index deletion
   previews, and manual retention runs.
 - Built-in backup and loopback-only recovery.
+- Optional Prometheus metrics on a separate, token-protected listener.
 
 ### How access works
 
@@ -357,6 +359,79 @@ result. **Installation → Maintenance** shows the collection schedule and recen
 collections with reclaimed space and duration. Manual retention and collection
 keep working as before.
 
+### Prometheus metrics
+
+Grom can expose Prometheus metrics on a dedicated listener. Metrics are off by
+default and are never served by the public listener, where `/metrics` returns
+a JSON 404.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GROM_METRICS_ENABLED` | `false` | Start the metrics listener. The other variables are rejected while this is `false`. |
+| `GROM_METRICS_ADDRESS` | `:9464` | Listener address, `host:port`. Must not reuse the `GROM_HTTP_ADDRESS` port. |
+| `GROM_METRICS_AUTH_TOKEN` | — | Bearer token that every scrape must present. |
+| `GROM_METRICS_AUTH_TOKEN_FILE` | — | Path to a file holding the token instead, for Docker or Kubernetes secrets. One trailing newline is ignored. |
+
+Set at most one of the two token variables. A token has 32 to 4096 visible
+ASCII characters; generate one with `openssl rand -hex 32`. The `strict`
+profile refuses to start with metrics enabled and no token. Other profiles
+allow an unauthenticated listener and log a warning, so keep that port on a
+private network. Grom keeps only a SHA-256 digest of the token in memory,
+compares it in constant time, and never logs, exposes, or backs it up. Rotate it
+by changing the variable or file and restarting Grom.
+
+The Compose stack does not publish the metrics port. Run Prometheus on the same
+Compose network and scrape `grom:9464`:
+
+```yaml
+scrape_configs:
+  - job_name: grom
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/grom-metrics-token
+    static_configs:
+      - targets: ["grom:9464"]
+```
+
+With Docker secrets, mount the token and point `GROM_METRICS_AUTH_TOKEN_FILE` at
+it, for example `/run/secrets/grom_metrics_token`. The file must be readable by
+the `grom` user (UID 100).
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `grom_registry_operations_total` | `project`, `action`, `outcome` | Completed `/v2` requests. |
+| `grom_registry_request_duration_seconds` | `action`, `endpoint` | `/v2` latency histogram, including streamed transfer time. |
+| `grom_registry_requests_in_flight` | `action` | `/v2` requests being served. |
+| `grom_registry_received_bytes_total`, `grom_registry_sent_bytes_total` | `project` | Bytes streamed through the gateway. |
+| `grom_registry_token_requests_total` | `result` | `/auth/token` exchanges: `issued`, `unauthenticated`, `rate_limited`, `error`. |
+| `grom_registry_token_scope_actions_total` | `action`, `decision` | Requested repository actions, `granted` or `denied`, in issued tokens. |
+| `grom_auth_failures_total` | `channel`, `reason` | Rejected web, registry, and MCP credentials. |
+| `grom_auth_rate_limited_total` | `channel` | Requests refused by the failure limiter. |
+| `grom_auth_lockouts_total` | `limiter` | Client addresses that became blocked. |
+| `grom_auth_limiter_tracked_clients` | `limiter` | Addresses the limiter currently tracks. |
+| `grom_maintenance_rejections_total` | `surface` | Requests refused while backup or garbage collection was active. |
+| `grom_database_info` | `engine`, `migration` | Database engine and latest migration applied at startup. |
+| `grom_database_migrations_applied` | — | Migrations applied at startup. |
+| `go_sql_*` | `db_name` | Database connection-pool statistics. |
+| `grom_build_info` | `version`, `goversion` | Running build. |
+| `grom_metrics_scrape_auth_failures_total` | — | Scrapes rejected for a missing or invalid token. |
+
+Standard `go_*` and `process_*` metrics are included. `action` is `pull`,
+`push`, `delete`, or `other`. `outcome` is `success`, `unauthorized`, `denied`,
+`not_found`, `conflict`, `client_error`, `server_error`, or `canceled`.
+`endpoint` is `base`, `manifest`, `blob`, `blob_upload`, `tags`, `referrers`,
+`catalog`, or `other`.
+
+Labels are bounded. `project` is set only when the request's bearer token is a
+verified Grom grant for that repository, and stays empty otherwise. After 1,000
+distinct projects, further ones share `_other`. No label carries a tag, digest,
+token, username, client address, or request path. The project label does reveal
+project names to anyone who can scrape, so protect the listener accordingly.
+A scrape reads only in-memory state and never queries the database, Distribution,
+or storage. The instrumentation counts bytes as they stream and never buffers or
+delays uploads and downloads.
+
 ### Releases and upgrades
 
 Stable tags publish the application image to `ghcr.io/jfxdev/grom-registry` and
@@ -421,6 +496,8 @@ requires an approved exception, a documented migration path, and release
 notes. This policy covers the published management API, token endpoint, and
 MCP tools; Docker and ORAS-based OCI clients are the supported registry-client
 compatibility surface. It does not claim S3 or multi-instance support.
+Prometheus metric and label names are operational output, not part of this
+contract; release notes call out any rename or removal.
 
 ## Development
 

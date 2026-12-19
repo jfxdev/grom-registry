@@ -27,7 +27,7 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| Grom | Serves the embedded Vue interface, management API, sessions, /auth/token, the streaming /v2/* gateway, /mcp metadata and retention configuration, live administrator installation diagnostics, and optional password-reset SMTP delivery. |
+| Grom | Serves the embedded Vue interface, management API, sessions, /auth/token, the streaming /v2/* gateway, /mcp metadata and retention configuration, live administrator installation diagnostics, optional password-reset SMTP delivery, and optional Prometheus metrics on a separate listener. |
 | CNCF Distribution | Implements the OCI distribution protocol, including the OCI 1.1 referrers API, and persists OCI content. |
 | SQLite or PostgreSQL | Stores control-plane data and audit history; migrations run before readiness. |
 | Backup agent | Creates and provides recovery points with no network, public ports, or Docker socket. |
@@ -37,6 +37,38 @@ flowchart LR
 prevents startup. Administrators can use Installation diagnostics for fresh,
 component-level checks after a process is running; it does not replace readiness
 or expose startup-failure details.
+
+## Metrics
+
+With `GROM_METRICS_ENABLED=true`, the main process opens a second HTTP listener
+(`GROM_METRICS_ADDRESS`, default `:9464`) that serves only `GET`/`HEAD
+/metrics`. The public router never serves metrics and answers `/metrics` with
+a JSON 404. The scrape listener sits outside the public middleware chain, so
+it is not subject to the Origin guard, access logging, or backup quiescence.
+
+`backend/internal/platform/telemetry` owns a dedicated Prometheus registry,
+the metric definitions, label normalisation, and the scrape handler. Other
+packages record through nil-safe methods, so a disabled installation runs the
+same code paths. Domain and application packages do not import Prometheus.
+The registry `TokenService` reports scope decisions through an optional
+callback, and the HTTP layer instruments the gateway, token exchange,
+authentication failures, the failure limiters, and maintenance rejections.
+
+The `/v2/*` instrumentation wraps the gateway inside `maintenanceGate`. It
+counts bytes as they pass through the request and response streams. It
+forwards flushes and exposes `Unwrap`, so the reverse proxy's immediate flush
+still works. It records only after the request completes and never delays
+the start of a transfer. Only after completion does it attribute the request
+to a project, through `TokenService.GrantedProject`, which verifies the bearer
+JWT and requires a grant for that exact repository. Arbitrary paths therefore
+never become labels, and at most 1,000 distinct project labels exist per
+process.
+
+A scrape reads only memory. Database pool statistics come from `sql.DBStats`,
+and the migration state is read once after startup migrations. When
+`GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE` is set, the
+handler compares the bearer token's SHA-256 digest in constant time. The
+`strict` profile requires a token.
 
 ## Domain boundaries
 
@@ -319,7 +351,7 @@ complete recovery flow and the distinction between accounted and physical usage.
 | backend/internal/{identity,projects,registry,audit}/ | Domain, application, and infrastructure contexts. |
 | backend/internal/httpapi/ | Central HTTP routing and adaptation. |
 | backend/internal/mcp/ | MCP metadata and retention configuration tools, mounted by httpapi at /mcp. |
-| backend/internal/platform/ | Configuration, database, diagnostics, lifecycle, backup, maintenance, scheduled automation, and Distribution supervision. |
+| backend/internal/platform/ | Configuration, database, diagnostics, lifecycle, backup, maintenance, scheduled automation, Prometheus telemetry, and Distribution supervision. |
 | frontend/src/modules/ | Auth, users, service accounts, projects, registry, backups, and settings. |
 | frontend/src/shared/ | API client, generated types, reusable UI, constants, and utilities. |
 | deploy/compose/, deploy/docker/, deploy/distribution/ | Deployment, image entrypoint, and private Distribution configuration. |
