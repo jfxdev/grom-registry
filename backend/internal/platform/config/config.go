@@ -60,9 +60,10 @@ type Config struct {
 // the public listener. AuthToken is deployment configuration only: it is never
 // persisted, logged, or exposed.
 type MetricsConfig struct {
-	Enabled   bool
-	Address   string
-	AuthToken string
+	Enabled         bool
+	Address         string
+	AuthToken       string
+	StorageInterval time.Duration
 }
 
 // AutomationConfig controls Grom's background maintenance. Both jobs are off
@@ -241,8 +242,9 @@ func metricsConfigFromEnv(profile DeploymentProfile, httpAddress string) (Metric
 	address := strings.TrimSpace(os.Getenv("GROM_METRICS_ADDRESS"))
 	token := os.Getenv("GROM_METRICS_AUTH_TOKEN")
 	tokenFile := strings.TrimSpace(os.Getenv("GROM_METRICS_AUTH_TOKEN_FILE"))
+	storageIntervalRaw := strings.TrimSpace(os.Getenv("GROM_METRICS_STORAGE_INTERVAL"))
 	if !enabled {
-		if address != "" || token != "" || tokenFile != "" {
+		if address != "" || token != "" || tokenFile != "" || storageIntervalRaw != "" {
 			return MetricsConfig{}, fmt.Errorf("GROM_METRICS_ENABLED=true is required when metrics settings are configured")
 		}
 		return MetricsConfig{}, nil
@@ -273,7 +275,14 @@ func metricsConfigFromEnv(profile DeploymentProfile, httpAddress string) (Metric
 	} else if profile == DeploymentProfileStrict {
 		return MetricsConfig{}, fmt.Errorf("strict profile requires GROM_METRICS_AUTH_TOKEN or GROM_METRICS_AUTH_TOKEN_FILE when GROM_METRICS_ENABLED=true")
 	}
-	return MetricsConfig{Enabled: true, Address: address, AuthToken: token}, nil
+	storageInterval := constants.DefaultMetricsStorageInterval
+	if storageIntervalRaw != "" {
+		storageInterval, err = time.ParseDuration(storageIntervalRaw)
+		if err != nil || storageInterval < constants.MinMetricsStorageInterval {
+			return MetricsConfig{}, fmt.Errorf("GROM_METRICS_STORAGE_INTERVAL must be a duration of at least %s", constants.MinMetricsStorageInterval)
+		}
+	}
+	return MetricsConfig{Enabled: true, Address: address, AuthToken: token, StorageInterval: storageInterval}, nil
 }
 
 func listenPort(address string) (int, error) {

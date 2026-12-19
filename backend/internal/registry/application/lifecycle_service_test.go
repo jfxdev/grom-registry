@@ -534,6 +534,8 @@ func TestLifecycleExecutionReconcilesOnceAndRevalidatesEachCandidate(t *testing.
 	}
 	service := NewLifecycleService(store, inventoryService, distribution, nil, repositories)
 	service.now = func() time.Time { return now }
+	metrics := &recordingMetrics{}
+	service.SetMetrics(metrics)
 
 	release, err := repositories.policyGate.acquire(repositoryID, false)
 	if err != nil {
@@ -551,6 +553,9 @@ func TestLifecycleExecutionReconcilesOnceAndRevalidatesEachCandidate(t *testing.
 	if run.Status != constants.LifecycleRunCompleted || distribution.deletionCalls != 2 ||
 		len(store.marked) != 2 {
 		t.Fatalf("unexpected lifecycle execution: %#v", run)
+	}
+	if len(metrics.lifecycle) != 1 || metrics.lifecycle[0] != "manual/completed/2/0/0" {
+		t.Fatalf("expected one completed manual run with two deletions in metrics, got %v", metrics.lifecycle)
 	}
 	if distribution.listTagsCalls != 3 {
 		t.Fatalf("expected one reconciliation listing and one live-tag listing per deletion, got %d", distribution.listTagsCalls)

@@ -85,7 +85,8 @@ fi
 
 metrics_body="$(compose exec -T grom wget -q -O - \
   --header "Authorization: Bearer ${metrics_token}" "http://127.0.0.1:9464/metrics")"
-for metric in grom_build_info grom_database_info grom_database_migrations_applied go_sql_open_connections; do
+for metric in grom_build_info grom_database_info grom_database_migrations_applied go_sql_open_connections \
+  grom_storage_accounted_measured_timestamp_seconds grom_pull_through_imports_in_flight; do
   if ! grep --quiet "^${metric}" <<<"${metrics_body}"; then
     echo "metrics endpoint did not expose ${metric}" >&2
     exit 1

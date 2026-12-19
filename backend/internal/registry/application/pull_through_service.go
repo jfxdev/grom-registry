@@ -41,6 +41,7 @@ type PullThroughService struct {
 	timeout      time.Duration
 	group        singleflight.Group
 	imports      chan struct{}
+	metrics      OperationMetrics
 
 	importsMu     sync.Mutex
 	activeImports map[foundation.ID]int
@@ -109,12 +110,26 @@ func (s *PullThroughService) Ensure(ctx context.Context, fullRepository, referen
 		return true, err
 	}
 	if repository != nil && repository.Status == constants.RepositoryStatusArchived {
-		return true, s.serveArchived(ctx, fullRepository, reference)
+		err := s.serveArchived(ctx, fullRepository, reference)
+		s.observeResolution(project.Upstream, PullThroughOutcomeCacheHit, err)
+		return true, err
 	}
-	return true, s.ensure(ctx, pullThroughTarget{
+	outcome, err := s.ensureOutcome(ctx, pullThroughTarget{
 		projectID: project.ID, upstream: project.Upstream, name: name,
 		fullRepository: fullRepository, reference: reference, repository: repository,
 	})
+	s.observeResolution(project.Upstream, outcome, err)
+	return true, err
+}
+
+func (s *PullThroughService) observeResolution(upstream, outcome string, err error) {
+	if s.metrics == nil {
+		return
+	}
+	if err != nil {
+		outcome = PullThroughOutcomeFailed
+	}
+	s.metrics.PullThroughResolution(upstream, outcome)
 }
 
 type pullThroughTarget struct {
@@ -141,12 +156,20 @@ func (s *PullThroughService) serveArchived(ctx context.Context, fullRepository, 
 }
 
 func (s *PullThroughService) ensure(ctx context.Context, target pullThroughTarget) error {
+	_, err := s.ensureOutcome(ctx, target)
+	return err
+}
+
+// ensureOutcome makes the requested manifest available locally and reports
+// how: from the local copy (cache_hit), from a fresh upstream copy (imported),
+// or from a local copy kept because the upstream failed (stale).
+func (s *PullThroughService) ensureOutcome(ctx context.Context, target pullThroughTarget) (string, error) {
 	localDigest, localExists, err := s.local.ResolveManifest(ctx, target.fullRepository, target.reference)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if localExists && strings.Contains(target.reference, ":") {
-		return s.settle(ctx, target, localDigest)
+		return PullThroughOutcomeCacheHit, s.settle(ctx, target, localDigest)
 	}
 	sourceRepository := upstreamRepository(target.upstream, target.name)
 	resolveCtx, cancelResolve := context.WithTimeout(ctx, s.timeout)
@@ -156,50 +179,64 @@ func (s *PullThroughService) ensure(ctx context.Context, target pullThroughTarge
 		s.logger.ErrorContext(ctx, "resolve pull-through upstream manifest", "repository", target.fullRepository, "reference", target.reference, "error", err)
 		if localExists {
 			s.logger.WarnContext(ctx, "serve local manifest while upstream is unavailable", "repository", target.fullRepository, "reference", target.reference)
-			return s.settle(ctx, target, localDigest)
+			return PullThroughOutcomeStale, s.settle(ctx, target, localDigest)
 		}
-		return err
+		return "", err
 	}
 	if localExists && localDigest == remoteDigest {
-		return s.settle(ctx, target, localDigest)
+		return PullThroughOutcomeCacheHit, s.settle(ctx, target, localDigest)
 	}
 	// The resolved digest is part of the key so a caller that saw a newer
 	// digest never joins an import of an older one.
 	key := target.fullRepository + "@" + target.reference + "=" + remoteDigest
-	_, err, _ = s.group.Do(key, func() (any, error) {
+	value, err, _ := s.group.Do(key, func() (any, error) {
 		// The import is shared by every waiting pull, so it must outlive the
 		// leader's request while staying bounded by the pull-through timeout.
 		copyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
 		defer cancel()
 		release, err := s.beginImport(copyCtx, target.projectID)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		defer release()
 		localDigest, localExists, err := s.local.ResolveManifest(copyCtx, target.fullRepository, target.reference)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		if localExists && (localDigest == remoteDigest || strings.Contains(target.reference, ":")) {
-			return nil, s.settle(copyCtx, target, localDigest)
+			return PullThroughOutcomeCacheHit, s.settle(copyCtx, target, localDigest)
 		}
 		token, err := s.tokens.IssueInternalWithTTL("grom-pull-through", []Access{{
 			Type: "repository", Name: target.fullRepository, Actions: []string{constants.RegistryActionPull, constants.RegistryActionPush},
 		}}, s.timeout+time.Minute)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
+		started := time.Now()
 		digest, err := s.upstream.Copy(copyCtx, target.upstream, sourceRepository, target.fullRepository, target.reference, token)
+		s.observeImport(target.upstream, err, time.Since(started))
 		if err != nil {
 			if localExists {
 				s.logger.WarnContext(copyCtx, "serve local manifest while upstream copy is unavailable", "repository", target.fullRepository, "reference", target.reference)
-				return nil, s.settle(copyCtx, target, localDigest)
+				return PullThroughOutcomeStale, s.settle(copyCtx, target, localDigest)
 			}
-			return nil, err
+			return "", err
 		}
-		return nil, s.settle(copyCtx, target, digest)
+		return PullThroughOutcomeImported, s.settle(copyCtx, target, digest)
 	})
-	return err
+	outcome, _ := value.(string)
+	return outcome, err
+}
+
+func (s *PullThroughService) observeImport(upstream string, err error, duration time.Duration) {
+	if s.metrics == nil {
+		return
+	}
+	result := PullThroughImportSucceeded
+	if err != nil {
+		result = PullThroughImportFailed
+	}
+	s.metrics.PullThroughImport(upstream, result, duration)
 }
 
 // beginImport marks the project as importing, which blocks its deletion, and

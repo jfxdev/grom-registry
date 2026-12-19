@@ -68,6 +68,9 @@ func (m *Metrics) InstrumentRegistry(next http.Handler, resolve ProjectResolver)
 		}
 		m.registryDuration.WithLabelValues(action, endpoint).Observe(time.Since(started).Seconds())
 		m.registryOperations.WithLabelValues(project, action, outcome).Inc()
+		if endpoint == EndpointManifest && (r.Method == http.MethodGet || r.Method == http.MethodPut) {
+			m.ops.manifestRequests.WithLabelValues(project, action, outcome).Inc()
+		}
 		if received != nil {
 			if bytes := received.count.Load(); bytes > 0 {
 				m.registryReceived.WithLabelValues(project).Add(float64(bytes))

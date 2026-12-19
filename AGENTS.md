@@ -205,17 +205,26 @@ one, and the other metrics variables are rejected while metrics are disabled.
 Keep only the token's SHA-256 digest in memory and compare it in constant time.
 Never log it, return it, persist it, or include it in backups. Never put file
 contents in configuration errors. Keep label values bounded: closed enums
-normalised in the telemetry package, and a `project` label only from
-`TokenService.GrantedProject` (a verified JWT grant for that exact
-repository), capped at `MaxMetricsProjectLabels`. Never add tag, digest,
+normalised in the telemetry package. On request metrics, a `project` label
+comes only from `TokenService.GrantedProject` (a verified JWT grant for that
+exact repository), capped at `MaxMetricsProjectLabels`. On accounted storage it
+comes from existing project slugs, with the top `MaxMetricsProjectLabels` by
+size and the rest summed into `_other`. Never add tag, digest,
 token, username, address, or path labels. A scrape must not query the
 database, Distribution, or storage. Read migration state once at startup and
-pool state from `sql.DBStats`. The `/v2` instrumentation stays inside
+pool state from `sql.DBStats`. Storage gauges come only from the background
+`RunStorageRefresh` (`GROM_METRICS_STORAGE_INTERVAL`, at least one minute). It
+must skip while backup or garbage-collection maintenance is active. It must not
+emit a gauge before its first successful measurement: never report an
+unmeasured value as zero. The `/v2` instrumentation stays inside
 `maintenanceGate`, records only after the request completes, counts bytes
 without buffering, and keeps `Flush` and `Unwrap` on its response writer. A
 streaming test guards this. Domain and application packages must not import
-Prometheus; they report through optional callbacks such as
-`TokenService.SetScopeDecisionObserver`. Keep `github.com/prometheus/client_golang`
+Prometheus; they report through optional callbacks or narrow interfaces such
+as `TokenService.SetScopeDecisionObserver`, `registryapp.OperationMetrics`, and
+`automation.GarbageCollectionMetrics`. Keep their outcome constants identical
+to the telemetry labels; `cmd/grom/metrics_test.go` checks this. Report a
+lifecycle run, deletion, or collection once, after its final status is known. Keep `github.com/prometheus/client_golang`
 pinned and covered by `govulncheck`.
 
 Installation diagnostics stay administrator-only, read-only, and uncached. They

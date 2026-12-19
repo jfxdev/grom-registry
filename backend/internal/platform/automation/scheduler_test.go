@@ -520,3 +520,50 @@ func TestCompletedCollectionIsNotReportedAsFailedWhenItsAuditFails(t *testing.T)
 		t.Fatalf("scheduled unaudited completion = %+v, calls %d", state, collector.calls)
 	}
 }
+
+type recordedCollection struct {
+	trigger, result string
+	duration        time.Duration
+	reclaimed       int64
+	after           int64
+}
+
+type fakeCollectionMetrics struct{ events []recordedCollection }
+
+func (m *fakeCollectionMetrics) GarbageCollection(trigger, result string, duration time.Duration, reclaimed, after int64) {
+	m.events = append(m.events, recordedCollection{trigger, result, duration, reclaimed, after})
+}
+
+func TestGarbageCollectorReportsEveryOutcomeToMetrics(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openStore(t)
+	gate := maintenance.New()
+	collector := &fakeCollector{}
+	metrics := &fakeCollectionMetrics{}
+	actor := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}
+
+	completed := NewGarbageCollector(store, collector, gate, nil)
+	completed.SetMetrics(metrics)
+	if _, err := completed.Run(ctx, constants.AutomationTriggerManual, actor, 0); err != nil {
+		t.Fatal(err)
+	}
+	collector.err = errors.New("agent unavailable")
+	_, _ = completed.Run(ctx, constants.AutomationTriggerScheduled, actor, 0)
+	busy := NewGarbageCollector(store, collector, busyGate{}, nil)
+	busy.SetMetrics(metrics)
+	_, _ = busy.Run(ctx, constants.AutomationTriggerScheduled, actor, time.Second)
+
+	expected := []recordedCollection{
+		{constants.AutomationTriggerManual, CollectionCompleted, 90 * time.Second, 1_020_000_000, 1_980_000_000},
+		{constants.AutomationTriggerScheduled, CollectionFailed, metrics.events[1].duration, 0, 0},
+		{constants.AutomationTriggerScheduled, CollectionBusy, 0, 0, 0},
+	}
+	if len(metrics.events) != len(expected) {
+		t.Fatalf("metrics events = %+v", metrics.events)
+	}
+	for index, event := range expected {
+		if metrics.events[index] != event {
+			t.Fatalf("event %d = %+v, expected %+v", index, metrics.events[index], event)
+		}
+	}
+}

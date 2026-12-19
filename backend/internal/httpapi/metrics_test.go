@@ -188,6 +188,7 @@ func TestMetricsRecordRegistryTokenAndAuthenticationActivity(t *testing.T) {
 		`grom_registry_token_scope_actions_total{action="pull",decision="granted"} 1`,
 		`grom_registry_token_scope_actions_total{action="push",decision="denied"} 1`,
 		`grom_registry_operations_total{action="pull",outcome="success",project="alpha"} 1`,
+		`grom_registry_manifest_requests_total{action="pull",outcome="success",project="alpha"} 1`,
 		`grom_registry_operations_total{action="pull",outcome="unauthorized",project=""} 1`,
 		`grom_auth_failures_total{channel="registry",reason="missing_credentials"} 1`,
 		`grom_auth_failures_total{channel="registry",reason="invalid_credentials"} 1`,

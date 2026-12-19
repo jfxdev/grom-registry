@@ -64,6 +64,26 @@ JWT and requires a grant for that exact repository. Arbitrary paths therefore
 never become labels, and at most 1,000 distinct project labels exist per
 process.
 
+Application services report operations through narrow, optional interfaces:
+`registryapp.OperationMetrics` for lifecycle runs, manual artifact deletions,
+and pull-through resolutions and imports, and
+`automation.GarbageCollectionMetrics` for every garbage-collection outcome,
+including `busy` and `not_started`. `cmd/grom` sets them only when metrics are
+enabled. Their outcome constants must match the telemetry labels, and a test in
+`cmd/grom` checks that they do. Artifact-level pulls and pushes come from the
+`/v2` instrumentation: a manifest `GET` is a pull and a manifest `PUT` is a
+push.
+
+Storage gauges come from `telemetry.RunStorageRefresh`, a goroutine started in
+`cmd/grom`. It runs every `GROM_METRICS_STORAGE_INTERVAL` (default 15 minutes,
+minimum one minute). Physical usage comes from the registry maintenance agent.
+Accounted usage is read from the stored per-project snapshots through the
+Projects and Registry application services. A refresh is skipped while
+`MaintenanceController.Active` reports a backup or garbage collection. After a
+failure or skip, the next attempt comes within a minute. A completed garbage
+collection also updates the physical value. Gauges are not emitted until they
+have been measured.
+
 A scrape reads only memory. Database pool statistics come from `sql.DBStats`,
 and the migration state is read once after startup migrations. When
 `GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE` is set, the

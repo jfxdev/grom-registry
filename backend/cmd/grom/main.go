@@ -232,6 +232,12 @@ func run(logger *slog.Logger) error {
 		inventoryService.ObservePush, logger,
 	)
 	pullThroughService.SetMaxConcurrentImports(cfg.PullThroughMaxImports)
+	if metrics != nil {
+		lifecycleService.SetMetrics(metrics)
+		artifactDeletionService.SetMetrics(metrics)
+		pullThroughService.SetMetrics(metrics)
+		metrics.RegisterPullThroughImports(pullThroughService.ImportsInFlight)
+	}
 	projectService.SetDeletionGuard(pullThroughService)
 	var registryMaintenanceClient *registrymaintenance.Client
 	if cfg.RegistryMaintenanceSocket != "" {
@@ -251,6 +257,9 @@ func run(logger *slog.Logger) error {
 	var garbageCollector *automation.GarbageCollector
 	if registryMaintenanceClient != nil {
 		garbageCollector = automation.NewGarbageCollector(automationStore, registryMaintenanceClient, maintenanceController, auditService)
+		if metrics != nil {
+			garbageCollector.SetMetrics(metrics)
+		}
 	}
 	scheduler := automation.NewScheduler(automation.Options{
 		Window: maintenanceWindow, RetentionEnabled: cfg.Automation.RetentionEnabled,
@@ -318,6 +327,16 @@ func run(logger *slog.Logger) error {
 		)
 		serverErrors <- httpServer.ListenAndServe()
 	}()
+
+	if metrics != nil {
+		go metrics.RunStorageRefresh(ctx, telemetry.StorageSources{
+			Physical:  physicalStorageSource(registryMaintenanceClient),
+			Accounted: accountedStorageSource(projectService, inventoryService),
+			Busy:      maintenanceController.Active,
+			Interval:  cfg.Metrics.StorageInterval,
+			Logger:    logger,
+		})
+	}
 
 	schedulerDone := make(chan struct{})
 	go func() {

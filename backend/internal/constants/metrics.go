@@ -1,5 +1,7 @@
 package constants
 
+import "time"
+
 const (
 	// MetricsPath is served only by the dedicated metrics listener. The public
 	// listener answers it with a JSON 404.
@@ -16,4 +18,8 @@ const (
 	MetricsOverflowProject  = "_other"
 	MetricsScrapeTimeoutSec = 10
 	MetricsMaxScrapes       = 4
+	// Storage gauges are refreshed in the background because physical
+	// measurement walks the whole Distribution volume.
+	DefaultMetricsStorageInterval = 15 * time.Minute
+	MinMetricsStorageInterval     = time.Minute
 )

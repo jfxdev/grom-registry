@@ -34,6 +34,7 @@ type LifecycleService struct {
 	distribution DistributionMetadata
 	audit        AuditRecorder
 	policyGate   *repositoryPolicyGate
+	metrics      OperationMetrics
 	now          func() time.Time
 	previewTTL   time.Duration
 }
@@ -396,6 +397,8 @@ func (s *LifecycleService) execute(
 			completedAt := s.now()
 			_ = s.store.CompleteLifecycleRun(ctx, run.ID, constants.LifecycleRunFailed, completedAt)
 			_ = s.store.SetLifecyclePreviewStatus(ctx, preview.ID, constants.LifecyclePreviewExecuted)
+			run.Status, run.CompletedAt = constants.LifecycleRunFailed, &completedAt
+			s.observeRun(run)
 			return nil, err
 		}
 	}
@@ -517,6 +520,7 @@ func (s *LifecycleService) execute(
 	completedAt := s.now()
 	run.Status = status
 	run.CompletedAt = &completedAt
+	s.observeRun(run)
 	if err := s.store.CompleteLifecycleRun(ctx, run.ID, status, completedAt); err != nil {
 		return run, err
 	}
@@ -594,6 +598,7 @@ func (s *LifecycleService) failLifecycleRun(
 	completedAt := s.now()
 	run.Status = constants.LifecycleRunFailed
 	run.CompletedAt = &completedAt
+	s.observeRun(run)
 	if err := s.store.CompleteLifecycleRun(ctx, run.ID, run.Status, completedAt); err != nil {
 		return fmt.Errorf("%v; additionally failed to persist lifecycle failure: %w", cause, err)
 	}

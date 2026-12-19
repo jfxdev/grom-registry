@@ -273,8 +273,11 @@ from `GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE`. The `strict`
 profile requires that token. The token is deployment configuration: it is not
 an access key, it is not stored in the database or backups, it never
 authenticates `/api/v1`, `/auth/token`, `/v2`, or `/mcp`, and it is never
-logged. Metrics expose project slugs and aggregate counts, never usernames,
-credentials, tags, digests, or client addresses.
+logged. Metrics expose project slugs, aggregate counts, and per-project
+accounted storage. They never expose usernames, credentials, tags, digests, or
+client addresses. The storage gauges list every project with a measured
+snapshot, including projects a given operator could not see in the UI. Anyone
+who can scrape the listener can therefore read every project's name and size.
 
 ## Implementation reference
 

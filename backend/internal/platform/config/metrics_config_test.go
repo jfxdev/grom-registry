@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testMetricsToken = "metrics-scrape-token-0123456789abcdef"
@@ -38,9 +39,24 @@ func TestLoadMetricsWithInlineToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Metrics.Enabled || cfg.Metrics.Address != ":9464" || cfg.Metrics.AuthToken != testMetricsToken {
+	if !cfg.Metrics.Enabled || cfg.Metrics.Address != ":9464" || cfg.Metrics.AuthToken != testMetricsToken ||
+		cfg.Metrics.StorageInterval != 15*time.Minute {
 		t.Fatalf("unexpected metrics configuration: enabled=%t address=%q tokenSet=%t",
 			cfg.Metrics.Enabled, cfg.Metrics.Address, cfg.Metrics.AuthToken != "")
+	}
+}
+
+func TestLoadMetricsStorageInterval(t *testing.T) {
+	setRequiredEnvironment(t)
+	t.Setenv("GROM_METRICS_ENABLED", "true")
+	t.Setenv("GROM_METRICS_STORAGE_INTERVAL", "2h")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Metrics.StorageInterval != 2*time.Hour {
+		t.Fatalf("expected a two-hour storage interval, got %s", cfg.Metrics.StorageInterval)
 	}
 }
 
@@ -117,6 +133,9 @@ func TestLoadRejectsInvalidMetricsConfiguration(t *testing.T) {
 		{name: "directory token file", env: map[string]string{"GROM_METRICS_ENABLED": "true", "GROM_METRICS_AUTH_TOKEN_FILE": directory}, wantError: "regular file"},
 		{name: "empty token file", env: map[string]string{"GROM_METRICS_ENABLED": "true", "GROM_METRICS_AUTH_TOKEN_FILE": emptyFile}, wantError: "must not be empty"},
 		{name: "short token file", env: map[string]string{"GROM_METRICS_ENABLED": "true", "GROM_METRICS_AUTH_TOKEN_FILE": secretFile}, wantError: "between 32 and 4096"},
+		{name: "storage interval while disabled", env: map[string]string{"GROM_METRICS_STORAGE_INTERVAL": "1h"}, wantError: "GROM_METRICS_ENABLED=true is required"},
+		{name: "storage interval too short", env: map[string]string{"GROM_METRICS_ENABLED": "true", "GROM_METRICS_STORAGE_INTERVAL": "30s"}, wantError: "at least 1m0s"},
+		{name: "malformed storage interval", env: map[string]string{"GROM_METRICS_ENABLED": "true", "GROM_METRICS_STORAGE_INTERVAL": "often"}, wantError: "GROM_METRICS_STORAGE_INTERVAL must be"},
 		{name: "oversized token", env: map[string]string{"GROM_METRICS_ENABLED": "true", "GROM_METRICS_AUTH_TOKEN": strings.Repeat("a", 4097)}, wantError: "between 32 and 4096"},
 	}
 	for _, test := range tests {

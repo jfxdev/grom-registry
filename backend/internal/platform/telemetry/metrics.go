@@ -41,6 +41,9 @@ type Metrics struct {
 	maintenanceRejections *prometheus.CounterVec
 	scrapeAuthFailures    prometheus.Counter
 
+	ops     operationMetrics
+	storage storageMetrics
+
 	databaseOnce sync.Once
 }
 
@@ -101,6 +104,8 @@ func New(version string) *Metrics {
 			Namespace: namespace, Subsystem: "metrics", Name: "scrape_auth_failures_total",
 			Help: "Metrics scrapes rejected for a missing or invalid bearer token.",
 		}),
+		ops:     newOperationMetrics(),
+		storage: newStorageMetrics(),
 	}
 	buildInfo := prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace, Name: "build_info",
@@ -117,6 +122,8 @@ func New(version string) *Metrics {
 		m.authFailures, m.authRateLimited, m.authLockouts, m.limiters,
 		m.maintenanceRejections, m.scrapeAuthFailures,
 	)
+	registry.MustRegister(m.ops.collectors()...)
+	registry.MustRegister(m.storage.collectors()...)
 	return m
 }
 

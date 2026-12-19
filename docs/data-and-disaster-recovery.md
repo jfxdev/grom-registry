@@ -243,6 +243,28 @@ Do not sum projects to estimate physical usage: one digest can count in more
 than one project. Do not use usedBytes as a project quota: it has no project
 attribution and no per-scope deduplication.
 
+### Prometheus storage metrics
+
+With metrics enabled, a background refresh runs every
+`GROM_METRICS_STORAGE_INTERVAL`, which defaults to 15 minutes. It exports the same two
+measures:
+
+| Metric | Source |
+|---|---|
+| `grom_storage_physical_used_bytes` | usedBytes from the maintenance agent's walk. It is also set from bytesAfter when a collection completes. |
+| `grom_storage_accounted_bytes{project}` | The stored project accounted-usage snapshots. Pending snapshots are omitted. |
+
+The refresh does not run a new accounting calculation, and a scrape never
+reaches the database, the agent, or storage. It is skipped while a backup or
+garbage collection holds maintenance, so it neither walks the data root during
+a collection nor competes with quiescence. Each gauge has a
+`*_measured_timestamp_seconds` companion. A gauge is absent until its first
+successful measurement. Without the maintenance agent the physical gauge is
+never emitted. The same rules apply as above: summing per-project accounted
+bytes does not give physical usage. `grom_gc_reclaimed_bytes_total` adds up the
+reclaimedBytes of completed collections. Metrics hold no backup data, and
+nothing in them is backed up.
+
 ## Implementation reference
 
 | Component | Path |
@@ -253,6 +275,7 @@ attribution and no per-scope deduplication.
 | Physical usage and collection | backend/internal/platform/registrymaintenance/ |
 | Accounted-usage snapshots | backend/internal/registry/infrastructure/persistence/bun/storage.go |
 | Shared usage type | backend/internal/foundation/storage_usage.go |
+| Storage and collection metrics | backend/internal/platform/telemetry/storage.go and operations.go |
 | Live installation diagnostics | GET /api/v1/settings/diagnostics |
 | Legacy physical status | GET /api/v1/settings/status |
 | Blob collection | POST /api/v1/garbage-collections |
