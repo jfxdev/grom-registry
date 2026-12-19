@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,6 +175,20 @@ type oidcHarness struct {
 	audit    *serverTestAuditStore
 	admin    *identitydomain.User
 	repo     *identitystore.Repository
+	syncer   *switchableMembershipSyncer
+}
+
+// switchableMembershipSyncer lets a test make project membership syncs fail.
+type switchableMembershipSyncer struct {
+	inner identityapp.GroupMembershipSyncer
+	fail  atomic.Bool
+}
+
+func (s *switchableMembershipSyncer) SyncGroupMemberships(ctx context.Context, principal foundation.PrincipalRef, desired []foundation.ProjectRoleGrant) (foundation.MembershipSyncResult, error) {
+	if s.fail.Load() {
+		return foundation.MembershipSyncResult{}, errors.New("membership store unavailable")
+	}
+	return s.inner.SyncGroupMemberships(ctx, principal, desired)
 }
 
 func newOIDCHarness(t *testing.T, autoCreate bool) *oidcHarness {
@@ -204,7 +220,8 @@ func newOIDCHarness(t *testing.T, autoCreate bool) *oidcHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oidc := identityapp.NewOIDCService(identity, repository, provider, projects, identityapp.OIDCOptions{
+	syncer := &switchableMembershipSyncer{inner: projects}
+	oidc := identityapp.NewOIDCService(identity, repository, provider, syncer, identityapp.OIDCOptions{
 		DisplayName: "Pocket ID", AutoCreateUsers: autoCreate, GroupsClaim: "groups",
 	})
 	audit := &serverTestAuditStore{}
@@ -219,7 +236,7 @@ func newOIDCHarness(t *testing.T, autoCreate bool) *oidcHarness {
 	server.router = server.routes()
 	return &oidcHarness{
 		server: server, router: server.router, identity: identity, oidc: oidc, projects: projects,
-		idp: idp, audit: audit, admin: admin, repo: repository,
+		idp: idp, audit: audit, admin: admin, repo: repository, syncer: syncer,
 	}
 }
 
@@ -371,6 +388,137 @@ func TestOIDCAdministratorLinksFromProfileWhenTheProviderEmailDiffers(t *testing
 	status := h.do(t, http.MethodGet, "/api/v1/me/oidc-identity", "", session)
 	if !strings.Contains(status.Body.String(), `"linked":true`) || !strings.Contains(status.Body.String(), `"passwordSet":true`) {
 		t.Fatalf("status = %s", status.Body.String())
+	}
+}
+
+// linkAdministrator links the bootstrap administrator from the profile.
+func (h *oidcHarness) linkAdministrator(t *testing.T, session *http.Cookie, claims map[string]any) {
+	t.Helper()
+	start := h.do(t, http.MethodPost, "/api/v1/me/oidc-identity/link", "", session)
+	if start.Code != http.StatusOK {
+		t.Fatalf("start link: %d %s", start.Code, start.Body.String())
+	}
+	var authorization struct {
+		AuthorizationURL string `json:"authorizationUrl"`
+	}
+	if err := json.Unmarshal(start.Body.Bytes(), &authorization); err != nil {
+		t.Fatal(err)
+	}
+	state, code := h.idp.authorize(t, authorization.AuthorizationURL, claims)
+	browser := responseCookie(start, constants.OIDCBrowserCookieName)
+	assertRedirect(t, h.do(t, http.MethodGet, "/auth/oidc/callback?state="+state+"&code="+code, "", browser, session), "/profile?oidc=linked")
+}
+
+func (h *oidcHarness) mappingCount(t *testing.T, session *http.Cookie) int {
+	t.Helper()
+	var listed []json.RawMessage
+	response := h.do(t, http.MethodGet, "/api/v1/settings/oidc/group-mappings", "", session)
+	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("list mappings: %s", response.Body.String())
+	}
+	return len(listed)
+}
+
+func TestOIDCMappingChangesAreNotCommittedWhenLinkedUsersCannotBeUpdated(t *testing.T) {
+	h := newOIDCHarness(t, true)
+	ctx := context.Background()
+	adminRef := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: h.admin.ID}
+	if _, err := h.projects.Create(ctx, adminRef, true, "Team", "team", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	session := h.adminSession(t)
+	created := h.do(t, http.MethodPost, "/api/v1/settings/oidc/group-mappings", `{"group":"grom-admins","target":"administrator"}`, session)
+	if created.Code != http.StatusCreated {
+		t.Fatal(created.Body.String())
+	}
+	var adminMapping struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &adminMapping); err != nil {
+		t.Fatal(err)
+	}
+	claims := map[string]any{"sub": "ops", "email": "ops@example.com", "email_verified": true, "groups": []string{"grom-admins", "devs"}}
+	ops := h.sessionUser(t, h.signIn(t, claims))
+	if !ops.SystemAdmin {
+		t.Fatal("the administrator group did not grant the role")
+	}
+
+	h.syncer.fail.Store(true)
+	failedCreate := h.do(t, http.MethodPost, "/api/v1/settings/oidc/group-mappings", `{"group":"devs","target":"project","project":"team","role":"writer"}`, session)
+	if failedCreate.Code != http.StatusServiceUnavailable || !strings.Contains(failedCreate.Body.String(), "oidc_sync_incomplete") {
+		t.Fatalf("create during a sync failure = %d %s", failedCreate.Code, failedCreate.Body.String())
+	}
+	failedDelete := h.do(t, http.MethodDelete, "/api/v1/settings/oidc/group-mappings/"+adminMapping.ID, "", session)
+	if failedDelete.Code != http.StatusServiceUnavailable {
+		t.Fatalf("delete during a sync failure = %d %s", failedDelete.Code, failedDelete.Body.String())
+	}
+	if count := h.mappingCount(t, session); count != 1 {
+		t.Fatalf("a failed change was committed: %d mappings", count)
+	}
+	// The administrator role revoked before the membership failure is restored
+	// for the mapping that remains, and both changes are audited.
+	if current, _ := h.identity.FindUser(ctx, ops.ID); !current.SystemAdmin {
+		t.Fatal("a failed mapping deletion left the user without the role the stored mapping grants")
+	}
+	if !h.hasAudit(constants.AuditUserSystemRoleRevoked, `"trigger":"mapping_change"`) ||
+		!h.hasAudit(constants.AuditUserPromotedToSystemAdmin, `"trigger":"mapping_change"`) {
+		t.Fatal("the reverted changes were not audited")
+	}
+
+	// Retrying after the failure completes both changes.
+	h.syncer.fail.Store(false)
+	if retried := h.do(t, http.MethodPost, "/api/v1/settings/oidc/group-mappings", `{"group":"devs","target":"project","project":"team","role":"writer"}`, session); retried.Code != http.StatusCreated {
+		t.Fatalf("retried create = %d %s", retried.Code, retried.Body.String())
+	}
+	if retried := h.do(t, http.MethodDelete, "/api/v1/settings/oidc/group-mappings/"+adminMapping.ID, "", session); retried.Code != http.StatusNoContent {
+		t.Fatalf("retried delete = %d %s", retried.Code, retried.Body.String())
+	}
+	if current, _ := h.identity.FindUser(ctx, ops.ID); current.SystemAdmin {
+		t.Fatal("the retried deletion kept the administrator role")
+	}
+	memberships, _ := h.projects.ListMemberships(ctx, adminRef, true, "team")
+	assertMembership(t, memberships, ops.ID, constants.RoleWriter, constants.GrantSourceOIDCGroup)
+}
+
+func TestOIDCUnlinkKeepsTheLinkUntilGroupGrantsAreRevoked(t *testing.T) {
+	h := newOIDCHarness(t, false)
+	ctx := context.Background()
+	adminRef := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: h.admin.ID}
+	session := h.adminSession(t)
+	// Creating a project gives the administrator a manual Admin membership,
+	// which groups never touch; remove it so the group grant applies.
+	if _, err := h.projects.Create(ctx, adminRef, true, "Other", "other", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.projects.DeleteMembership(ctx, adminRef, true, "other", adminRef); err != nil {
+		t.Fatal(err)
+	}
+	if response := h.do(t, http.MethodPost, "/api/v1/settings/oidc/group-mappings", `{"group":"devs","target":"project","project":"other","role":"reader"}`, session); response.Code != http.StatusCreated {
+		t.Fatal(response.Body.String())
+	}
+	h.linkAdministrator(t, session, map[string]any{"sub": "pocket-admin", "email": "admin@example.com", "email_verified": true, "groups": []string{"devs"}})
+	memberships, _ := h.projects.ListMemberships(ctx, adminRef, true, "other")
+	assertMembership(t, memberships, h.admin.ID, constants.RoleReader, constants.GrantSourceOIDCGroup)
+
+	h.syncer.fail.Store(true)
+	if failed := h.do(t, http.MethodDelete, "/api/v1/me/oidc-identity", "", session); failed.Code != http.StatusInternalServerError {
+		t.Fatalf("unlink during a sync failure = %d %s", failed.Code, failed.Body.String())
+	}
+	if status := h.do(t, http.MethodGet, "/api/v1/me/oidc-identity", "", session); !strings.Contains(status.Body.String(), `"linked":true`) {
+		t.Fatalf("a failed unlink removed the link: %s", status.Body.String())
+	}
+
+	h.syncer.fail.Store(false)
+	if retried := h.do(t, http.MethodDelete, "/api/v1/me/oidc-identity", "", session); retried.Code != http.StatusNoContent {
+		t.Fatalf("retried unlink = %d %s", retried.Code, retried.Body.String())
+	}
+	memberships, _ = h.projects.ListMemberships(ctx, adminRef, true, "other")
+	assertNoMembership(t, memberships, h.admin.ID)
+	if status := h.do(t, http.MethodGet, "/api/v1/me/oidc-identity", "", session); !strings.Contains(status.Body.String(), `"linked":false`) {
+		t.Fatalf("status after unlink = %s", status.Body.String())
+	}
+	if !h.hasAudit(constants.AuditOIDCIdentityUnlinked, "") || !h.hasAudit(constants.AuditMembershipRemoved, `"trigger":"oidc_unlink"`) {
+		t.Fatal("the unlink was not audited")
 	}
 }
 
@@ -612,6 +760,9 @@ func TestSafeRedirectPath(t *testing.T) {
 		"projects":                     "",
 		"//evil.example/path":          "",
 		"/\\evil.example":              "",
+		"/\\":                          "",
+		"//":                           "",
+		"/":                            "/",
 		"https://evil.example":         "",
 		"/api/v1/session":              "",
 		"/auth/oidc/login":             "",

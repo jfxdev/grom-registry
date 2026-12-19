@@ -435,7 +435,8 @@ or total capacity belongs to host/provider monitoring.
 - OpenID Connect sign-in is optional, configured only by `GROM_OIDC_*`
   environment variables, and creates the same web session as a password
   login; it never authenticates `/auth/token` or `/mcp`. Keep authorization
-  code + PKCE S256 + nonce, a single-use state stored only as a hash and bound
+  code + PKCE S256 + nonce (stored only as a digest), a single-use state
+  stored only as a hash and bound
   to the `grom_oidc` HttpOnly cookie (Path `/auth/oidc`, also stored only as a
   hash), the shared login failure limiter, and backup quiescence on
   `/auth/oidc/*`. Redirect targets must stay same-origin paths. Match identities
@@ -445,7 +446,9 @@ or total capacity belongs to host/provider monitoring.
   `GROM_OIDC_AUTO_CREATE_USERS=true`, never reactivate a disabled user, and
   refuse to unlink an account that has no password. The client secret,
   codes, tokens, state, and nonce never enter logs, audit metadata, API
-  responses, the database, or backups; discovery stays lazy so an unreachable
+  responses, the database, or backups; provider errors are reduced to a
+  category and HTTP status in `identity/infrastructure/oidc` because provider
+  response text can echo the code. Discovery stays lazy so an unreachable
   provider never blocks startup.
 - OIDC group mappings are administrator-only and map a group to the
   administrator role, the Viewer role, or one project role. They are applied on
@@ -455,7 +458,14 @@ or total capacity belongs to host/provider monitoring.
   grants, never `manual` ones, and must never demote the last active
   administrator. A manual role change or promotion converts a grant to
   `manual`. Identity applies project grants only through the Projects
-  application service, and project deletion deletes its mappings.
+  application service, and project deletion deletes its mappings. Every link
+  change and group sync runs under `OIDCService.syncMu` and re-reads the link
+  and groups inside it (single active instance; PostgreSQL advisory locks
+  also serialize mapping inserts and per-principal membership syncs). A
+  mapping change syncs linked users first and commits only on success,
+  otherwise it reverts and returns `503 oidc_sync_incomplete`; unlink revokes
+  before deleting the link. Audit every committed effect, including those
+  before a failure, and only membership changes that affected a row.
 - API tokens are normally credentials owned by service accounts. The sole exception is a Viewer's profile-scoped, reveal-once registry token: it is revocable by that Viewer and must always grant only `pull` from projects with explicit membership. It must never grant `push` or `delete`, even if the Viewer has a Writer or Admin project membership. Do not add tokens for other user roles or a global user-token page.
 - A service account may have at most three active access keys. Keep enforcement
   and the paginated list's active/max counts server-authoritative; the UI must

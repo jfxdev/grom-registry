@@ -2,7 +2,9 @@ import { apiRequest } from '@/shared/api/client'
 import type { OIDCAuthorization, OIDCIdentityStatus } from '@/shared/api/models'
 
 export const oidcIdentityKeys = {
-  current: ['oidc-identity'] as const,
+  all: ['oidc-identity'] as const,
+  // Scoped to the account so a later sign-in never reuses another user's status.
+  current: (userId: string) => ['oidc-identity', userId] as const,
 }
 
 export const OIDC_LOGIN_PATH = '/auth/oidc/login'
@@ -39,5 +41,7 @@ const OIDC_ERROR_MESSAGES: Record<string, string> = {
 
 export function oidcErrorMessage(code: unknown) {
   if (typeof code !== 'string' || code === '') return ''
-  return OIDC_ERROR_MESSAGES[code] ?? 'Single sign-on failed. Try again.'
+  // Own keys only: the code comes from the URL, and inherited names such as
+  // "constructor" must fall back to the generic message.
+  return Object.hasOwn(OIDC_ERROR_MESSAGES, code) ? OIDC_ERROR_MESSAGES[code]! : 'Single sign-on failed. Try again.'
 }

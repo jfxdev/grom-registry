@@ -16,5 +16,8 @@ describe('oidcErrorMessage', () => {
     expect(oidcErrorMessage(['not_linked'])).toBe('')
     expect(oidcErrorMessage('email_unverified')).toContain('link the account from your profile')
     expect(oidcErrorMessage('unexpected')).toBe('Single sign-on failed. Try again.')
+    for (const inherited of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(oidcErrorMessage(inherited)).toBe('Single sign-on failed. Try again.')
+    }
   })
 })

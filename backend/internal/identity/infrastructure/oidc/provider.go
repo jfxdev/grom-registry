@@ -6,10 +6,12 @@ package oidc
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -70,7 +72,7 @@ func (p *Provider) discover(ctx context.Context) (*gooidc.Provider, *gooidc.IDTo
 	// client, so the request context only bounds discovery itself.
 	provider, err := gooidc.NewProvider(gooidc.ClientContext(discoveryContext, p.client), p.config.Issuer)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("discover OpenID Connect provider: %w", err)
+		return nil, nil, nil, providerError("discover OpenID Connect provider", err)
 	}
 	p.provider = provider
 	p.verifier = provider.Verifier(&gooidc.Config{ClientID: p.config.ClientID})
@@ -93,7 +95,10 @@ func (p *Provider) AuthorizationURL(ctx context.Context, state, nonce, codeVerif
 	return oauthConfig.AuthCodeURL(state, gooidc.Nonce(nonce), oauth2.S256ChallengeOption(codeVerifier)), nil
 }
 
-func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonce string) (identityapp.OIDCClaims, error) {
+// Exchange redeems the code with its PKCE verifier and verifies the ID token.
+// nonceDigest is the stored digest of the nonce sent with the authorization
+// request; the plaintext nonce is never kept.
+func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonceDigest string) (identityapp.OIDCClaims, error) {
 	provider, verifier, oauthConfig, err := p.discover(ctx)
 	if err != nil {
 		return identityapp.OIDCClaims{}, err
@@ -102,7 +107,7 @@ func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonce strin
 	defer cancel()
 	token, err := oauthConfig.Exchange(exchangeContext, code, oauth2.VerifierOption(codeVerifier))
 	if err != nil {
-		return identityapp.OIDCClaims{}, fmt.Errorf("exchange authorization code: %w", err)
+		return identityapp.OIDCClaims{}, providerError("exchange authorization code", err)
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
@@ -110,14 +115,15 @@ func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonce strin
 	}
 	idToken, err := verifier.Verify(exchangeContext, rawIDToken)
 	if err != nil {
-		return identityapp.OIDCClaims{}, fmt.Errorf("verify ID token: %w", err)
+		return identityapp.OIDCClaims{}, providerError("verify ID token", err)
 	}
-	if idToken.Nonce != nonce {
+	if idToken.Nonce == "" ||
+		subtle.ConstantTimeCompare([]byte(identityapp.OIDCDigest(idToken.Nonce)), []byte(nonceDigest)) != 1 {
 		return identityapp.OIDCClaims{}, errors.New("ID token nonce does not match")
 	}
 	raw := map[string]json.RawMessage{}
 	if err := idToken.Claims(&raw); err != nil {
-		return identityapp.OIDCClaims{}, fmt.Errorf("decode ID token claims: %w", err)
+		return identityapp.OIDCClaims{}, errors.New("decode ID token claims failed")
 	}
 	claims := parseClaims(raw, p.config.GroupsClaim)
 	claims.Subject = idToken.Subject
@@ -125,14 +131,14 @@ func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonce strin
 	if (claims.Email == "" || !hasGroups) && provider.UserInfoEndpoint() != "" {
 		userInfo, userInfoErr := provider.UserInfo(exchangeContext, oauth2.StaticTokenSource(token))
 		if userInfoErr != nil {
-			return identityapp.OIDCClaims{}, fmt.Errorf("read userinfo: %w", userInfoErr)
+			return identityapp.OIDCClaims{}, providerError("read userinfo", userInfoErr)
 		}
 		if userInfo.Subject != idToken.Subject {
 			return identityapp.OIDCClaims{}, errors.New("userinfo subject does not match the ID token")
 		}
 		extra := map[string]json.RawMessage{}
 		if err := userInfo.Claims(&extra); err != nil {
-			return identityapp.OIDCClaims{}, fmt.Errorf("decode userinfo claims: %w", err)
+			return identityapp.OIDCClaims{}, errors.New("decode userinfo claims failed")
 		}
 		merged := parseClaims(extra, p.config.GroupsClaim)
 		if claims.Email == "" {
@@ -146,6 +152,27 @@ func (p *Provider) Exchange(ctx context.Context, code, codeVerifier, nonce strin
 		}
 	}
 	return claims, nil
+}
+
+// providerError reduces a provider failure to a fixed category and, when
+// available, the HTTP status. Provider response text can echo the
+// authorization code or other request data, so it never leaves this package
+// and never reaches a log.
+func providerError(operation string, err error) error {
+	var retrieve *oauth2.RetrieveError
+	var urlError *url.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%s failed: timed out", operation)
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%s failed: canceled", operation)
+	case errors.As(err, &retrieve) && retrieve.Response != nil:
+		return fmt.Errorf("%s failed: provider returned HTTP %d", operation, retrieve.Response.StatusCode)
+	case errors.As(err, &urlError):
+		return fmt.Errorf("%s failed: provider unreachable", operation)
+	default:
+		return fmt.Errorf("%s failed: invalid provider response", operation)
+	}
 }
 
 func parseClaims(raw map[string]json.RawMessage, groupsClaim string) identityapp.OIDCClaims {

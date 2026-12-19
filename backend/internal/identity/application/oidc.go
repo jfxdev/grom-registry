@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -29,10 +30,13 @@ type OIDCClaims struct {
 
 // OIDCProvider performs the OpenID Connect protocol: discovery, the
 // authorization URL, the PKCE code exchange, and ID token verification.
+// Exchange compares the ID token nonce against nonceDigest (OIDCDigest of the
+// nonce sent with the authorization request) and must return errors that
+// carry no provider response text.
 type OIDCProvider interface {
 	Issuer() string
 	AuthorizationURL(ctx context.Context, state, nonce, codeVerifier string) (string, error)
-	Exchange(ctx context.Context, code, codeVerifier, nonce string) (OIDCClaims, error)
+	Exchange(ctx context.Context, code, codeVerifier, nonceDigest string) (OIDCClaims, error)
 }
 
 // GroupMembershipSyncer applies group-derived project roles. The Projects
@@ -53,6 +57,9 @@ var (
 	ErrInvalidOIDCGroupMapping = errors.New("group mapping is invalid")
 	ErrOIDCPasswordRequired    = errors.New("set a web password before removing the only sign-in method")
 	ErrOIDCNotLinked           = errors.New("no OpenID Connect account is linked")
+	// ErrOIDCSyncIncomplete means linked users could not all be updated, so a
+	// mapping change was not committed and can be retried.
+	ErrOIDCSyncIncomplete = errors.New("linked users could not be updated")
 )
 
 // Bounded failure codes. They are safe to show in a redirect and to record in
@@ -96,6 +103,13 @@ func OIDCFailureCode(err error) string {
 }
 
 type OIDCService struct {
+	// syncMu serializes every change to identity links and every group sync
+	// (sign-in, profile link, unlink, and mapping changes) in this single
+	// active Grom process, so a sync always reads the link and groups that are
+	// current inside the lock and never restores grants another change
+	// revoked.
+	syncMu sync.Mutex
+
 	identity    *Service
 	repository  identity.OIDCRepository
 	provider    OIDCProvider
@@ -159,7 +173,7 @@ func (s *OIDCService) Begin(ctx context.Context, intent string, userID foundatio
 	now := s.now()
 	attempt := &identity.OIDCLoginAttempt{
 		ID: foundation.NewID(), StateHash: digest(state), BrowserHash: digest(browserSecret),
-		Nonce: nonce, CodeVerifier: verifier, RedirectPath: redirectPath, Intent: intent,
+		NonceHash: digest(nonce), CodeVerifier: verifier, RedirectPath: redirectPath, Intent: intent,
 		UserID: userID, CreatedAt: now, ExpiresAt: now.Add(constants.OIDCAttemptTTL),
 	}
 	if err := s.repository.CreateOIDCLoginAttempt(ctx, attempt); err != nil {
@@ -221,7 +235,7 @@ func (s *OIDCService) Complete(ctx context.Context, state, code, providerError, 
 		(sessionUser == nil || sessionUser.ID != attempt.UserID) {
 		return completion, oidcFailure(OIDCFailureSessionMismatch, nil)
 	}
-	claims, err := s.provider.Exchange(ctx, code, attempt.CodeVerifier, attempt.Nonce)
+	claims, err := s.provider.Exchange(ctx, code, attempt.CodeVerifier, attempt.NonceHash)
 	if err != nil {
 		return completion, oidcFailure(OIDCFailureProvider, err)
 	}
@@ -230,23 +244,9 @@ func (s *OIDCService) Complete(ctx context.Context, state, code, providerError, 
 	}
 	groups := NormalizeOIDCGroups(claims.Groups)
 
-	var user *identity.User
-	if attempt.Intent == constants.OIDCIntentLink {
-		user, err = s.linkFromProfile(ctx, attempt.UserID, claims, groups)
-		completion.LinkedBy = "profile"
-	} else {
-		user, completion.LinkedBy, err = s.resolveLogin(ctx, claims, groups)
-	}
+	refreshed, err := s.applySignIn(ctx, completion, attempt, claims, groups)
 	if err != nil {
 		return completion, err
-	}
-	completion.Sync, err = s.SyncUser(ctx, user, groups)
-	if err != nil {
-		return completion, err
-	}
-	refreshed, err := s.identity.repository.FindUserByID(ctx, user.ID)
-	if err != nil {
-		return completion, oidcFailure(OIDCFailureAccountDisabled, err)
 	}
 	completion.User = refreshed
 	if attempt.Intent == constants.OIDCIntentLogin {
@@ -256,6 +256,45 @@ func (s *OIDCService) Complete(ctx context.Context, state, code, providerError, 
 		}
 	}
 	return completion, nil
+}
+
+// applySignIn links or resolves the account and applies its groups while
+// holding syncMu. It records each committed effect in completion as soon as it
+// happens, so the caller can audit it even when a later step fails.
+func (s *OIDCService) applySignIn(
+	ctx context.Context, completion *OIDCCompletion, attempt *identity.OIDCLoginAttempt,
+	claims OIDCClaims, groups []string,
+) (*identity.User, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	var (
+		user     *identity.User
+		linkedBy string
+		err      error
+	)
+	if attempt.Intent == constants.OIDCIntentLink {
+		user, err = s.linkFromProfile(ctx, attempt.UserID, claims, groups)
+		linkedBy = "profile"
+	} else {
+		user, linkedBy, err = s.resolveLogin(ctx, claims, groups)
+	}
+	if err != nil {
+		return nil, err
+	}
+	completion.User, completion.LinkedBy = user, linkedBy
+	mappings, err := s.repository.ListOIDCGroupMappings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	completion.Sync, err = s.applyGroups(ctx, user, groups, mappings)
+	if err != nil {
+		return nil, err
+	}
+	refreshed, err := s.identity.repository.FindUserByID(ctx, user.ID)
+	if err != nil {
+		return nil, oidcFailure(OIDCFailureAccountDisabled, err)
+	}
+	return refreshed, nil
 }
 
 func (s *OIDCService) linkFromProfile(ctx context.Context, userID foundation.ID, claims OIDCClaims, groups []string) (*identity.User, error) {
@@ -375,14 +414,13 @@ func (s *OIDCService) createUser(ctx context.Context, email, preferredUsername s
 	return nil, fmt.Errorf("could not choose a unique username")
 }
 
-// SyncUser applies the group mappings to one user. Only grants a mapping
-// produced are changed or revoked; manual roles and memberships are kept.
-func (s *OIDCService) SyncUser(ctx context.Context, user *identity.User, groups []string) (OIDCSyncOutcome, error) {
+// applyGroups applies mappings to one user's groups. Only grants a mapping
+// produced are changed or revoked; manual roles and memberships are kept. The
+// caller holds syncMu. The outcome lists every change that committed, even
+// when err is not nil.
+func (s *OIDCService) applyGroups(ctx context.Context, user *identity.User, groups []string, mappings []identity.OIDCGroupMapping) (OIDCSyncOutcome, error) {
 	outcome := OIDCSyncOutcome{UserID: user.ID}
-	mappings, err := s.repository.ListOIDCGroupMappings(ctx)
-	if err != nil {
-		return outcome, err
-	}
+	var err error
 	member := make(map[string]bool, len(groups))
 	for _, group := range groups {
 		member[group] = true
@@ -469,10 +507,11 @@ func roleRank(role string) int {
 	}
 }
 
-// ResyncLinkedUsers re-applies the mappings to every active linked user from
-// the groups recorded at their last sign-in, so a mapping change takes effect
-// immediately rather than at each user's next sign-in.
-func (s *OIDCService) ResyncLinkedUsers(ctx context.Context) ([]OIDCSyncOutcome, error) {
+// resyncLinkedUsers applies mappings to every active linked user from the
+// groups recorded at their last sign-in. The caller holds syncMu, so the links
+// and groups read here are current. Outcomes include partial changes of users
+// whose sync failed.
+func (s *OIDCService) resyncLinkedUsers(ctx context.Context, mappings []identity.OIDCGroupMapping) ([]OIDCSyncOutcome, error) {
 	links, err := s.repository.ListOIDCIdentities(ctx, s.provider.Issuer())
 	if err != nil {
 		return nil, err
@@ -488,21 +527,55 @@ func (s *OIDCService) ResyncLinkedUsers(ctx context.Context) ([]OIDCSyncOutcome,
 			failures = append(failures, findErr)
 			continue
 		}
-		outcome, syncErr := s.SyncUser(ctx, user, link.LastGroups)
+		outcome, syncErr := s.applyGroups(ctx, user, link.LastGroups, mappings)
+		outcomes = append(outcomes, outcome)
 		if syncErr != nil {
 			failures = append(failures, syncErr)
-			continue
 		}
-		outcomes = append(outcomes, outcome)
 	}
 	return outcomes, errors.Join(failures...)
+}
+
+// OIDCMappingChange reports a mapping change and every group-sync change it
+// caused, including changes that a failed attempt made and then reverted.
+type OIDCMappingChange struct {
+	Mapping  *identity.OIDCGroupMapping
+	Outcomes []OIDCSyncOutcome
+}
+
+// applyMappingSet syncs linked users to next and, only when that succeeds,
+// commits the mapping change. On failure it re-applies current, the mappings
+// that remain stored, so a user is never left with grants the stored mappings
+// do not justify; that best-effort revert also happens again at each sign-in.
+// The caller holds syncMu.
+func (s *OIDCService) applyMappingSet(
+	ctx context.Context, current, next []identity.OIDCGroupMapping, commit func() error,
+) ([]OIDCSyncOutcome, error) {
+	outcomes, err := s.resyncLinkedUsers(ctx, next)
+	if err == nil {
+		err = commit()
+		if err == nil {
+			return outcomes, nil
+		}
+	} else {
+		err = fmt.Errorf("%w: %w", ErrOIDCSyncIncomplete, err)
+	}
+	reverted, revertErr := s.resyncLinkedUsers(ctx, current)
+	outcomes = append(outcomes, reverted...)
+	if revertErr != nil {
+		err = errors.Join(err, fmt.Errorf("revert group sync: %w", revertErr))
+	}
+	return outcomes, err
 }
 
 func (s *OIDCService) ListGroupMappings(ctx context.Context) ([]identity.OIDCGroupMapping, error) {
 	return s.repository.ListOIDCGroupMappings(ctx)
 }
 
-func (s *OIDCService) CreateGroupMapping(ctx context.Context, group, target string, projectID foundation.ID, role string) (*identity.OIDCGroupMapping, error) {
+// CreateGroupMapping applies a new mapping to every linked user and then
+// stores it. When the users cannot all be updated, nothing is stored and the
+// error wraps ErrOIDCSyncIncomplete, so the request can be retried.
+func (s *OIDCService) CreateGroupMapping(ctx context.Context, group, target string, projectID foundation.ID, role string) (*OIDCMappingChange, error) {
 	group = strings.TrimSpace(group)
 	if group == "" || len(group) > constants.MaxOIDCGroupLength || strings.IndexFunc(group, unicode.IsControl) >= 0 {
 		return nil, ErrInvalidOIDCGroupMapping
@@ -523,17 +596,74 @@ func (s *OIDCService) CreateGroupMapping(ctx context.Context, group, target stri
 		ID: foundation.NewID(), Group: group, Target: target,
 		ProjectID: projectID, ProjectRole: role, CreatedAt: s.now(),
 	}
-	if err := s.repository.CreateOIDCGroupMapping(ctx, mapping); err != nil {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	current, err := s.repository.ListOIDCGroupMappings(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return mapping, nil
+	// Check what the insert will check before granting anything, so a
+	// duplicate or a full mapping set never touches linked users.
+	if len(current) >= constants.MaxOIDCGroupMappings {
+		return nil, identity.ErrOIDCGroupMappingLimit
+	}
+	for _, existing := range current {
+		if existing.Group == mapping.Group && existing.Target == mapping.Target && existing.ProjectID == mapping.ProjectID {
+			return nil, identity.ErrOIDCGroupMappingExists
+		}
+	}
+	next := append(append(make([]identity.OIDCGroupMapping, 0, len(current)+1), current...), *mapping)
+	outcomes, err := s.applyMappingSet(ctx, current, next, func() error {
+		return s.repository.CreateOIDCGroupMapping(ctx, mapping)
+	})
+	change := &OIDCMappingChange{Outcomes: outcomes}
+	if err != nil {
+		return change, err
+	}
+	change.Mapping = mapping
+	return change, nil
 }
 
-func (s *OIDCService) DeleteGroupMapping(ctx context.Context, id foundation.ID) (*identity.OIDCGroupMapping, error) {
-	return s.repository.DeleteOIDCGroupMapping(ctx, id)
+// DeleteGroupMapping revokes what the mapping granted from every linked user
+// and then deletes it. When the users cannot all be updated, the mapping is
+// kept and the error wraps ErrOIDCSyncIncomplete, so the request can be
+// retried.
+func (s *OIDCService) DeleteGroupMapping(ctx context.Context, id foundation.ID) (*OIDCMappingChange, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	current, err := s.repository.ListOIDCGroupMappings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var target *identity.OIDCGroupMapping
+	next := make([]identity.OIDCGroupMapping, 0, len(current))
+	for index := range current {
+		if current[index].ID == id {
+			target = &current[index]
+			continue
+		}
+		next = append(next, current[index])
+	}
+	if target == nil {
+		return nil, sql.ErrNoRows
+	}
+	outcomes, err := s.applyMappingSet(ctx, current, next, func() error {
+		_, deleteErr := s.repository.DeleteOIDCGroupMapping(ctx, id)
+		return deleteErr
+	})
+	change := &OIDCMappingChange{Outcomes: outcomes}
+	if err != nil {
+		return change, err
+	}
+	change.Mapping = target
+	return change, nil
 }
 
+// DeleteGroupMappingsForProject removes the mappings of a deleted project.
+// They grant nothing once the project is gone, so no user needs a sync.
 func (s *OIDCService) DeleteGroupMappingsForProject(ctx context.Context, projectID foundation.ID) error {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
 	return s.repository.DeleteOIDCGroupMappingsForProject(ctx, projectID)
 }
 
@@ -560,18 +690,37 @@ func (s *OIDCService) Status(ctx context.Context, userID foundation.ID) (OIDCIde
 	return OIDCIdentityStatus{Linked: true, LinkedAt: &linkedAt, LastLoginAt: link.LastLoginAt}, nil
 }
 
-// Unlink removes the user's link and revokes everything its groups granted.
+// Unlink revokes everything the user's groups granted and then removes the
+// link. Revocation runs first so a failure leaves the user linked and a retry
+// can finish it. The outcome lists every committed change, even on error.
 func (s *OIDCService) Unlink(ctx context.Context, user *identity.User) (OIDCSyncOutcome, error) {
 	if !user.HasPassword() {
 		return OIDCSyncOutcome{}, ErrOIDCPasswordRequired
 	}
-	if err := s.repository.DeleteOIDCIdentity(ctx, user.ID); err != nil {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	if _, err := s.repository.FindOIDCIdentityByUser(ctx, user.ID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return OIDCSyncOutcome{}, ErrOIDCNotLinked
 		}
 		return OIDCSyncOutcome{}, err
 	}
-	return s.SyncUser(ctx, user, nil)
+	current, err := s.identity.repository.FindUserByID(ctx, user.ID)
+	if err != nil {
+		return OIDCSyncOutcome{}, err
+	}
+	mappings, err := s.repository.ListOIDCGroupMappings(ctx)
+	if err != nil {
+		return OIDCSyncOutcome{}, err
+	}
+	outcome, err := s.applyGroups(ctx, current, nil, mappings)
+	if err != nil {
+		return outcome, err
+	}
+	if err := s.repository.DeleteOIDCIdentity(ctx, user.ID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return outcome, err
+	}
+	return outcome, nil
 }
 
 func (s *OIDCService) LinkedUserCount(ctx context.Context) (int, error) {
@@ -612,6 +761,10 @@ func oidcUsername(candidate string) string {
 	}
 	return strings.Trim(builder.String(), ".-_")
 }
+
+// OIDCDigest is the digest Grom stores instead of an attempt's state,
+// browser secret, and nonce.
+func OIDCDigest(value string) string { return digest(value) }
 
 func digest(value string) string {
 	sum := sha256.Sum256([]byte(value))

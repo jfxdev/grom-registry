@@ -79,7 +79,7 @@ func TestOIDCIdentitiesAndAttempts(t *testing.T) {
 
 		stateHash := "state-" + foundation.NewID().String()
 		attempt := &identity.OIDCLoginAttempt{
-			ID: foundation.NewID(), StateHash: stateHash, BrowserHash: "browser", Nonce: "nonce", CodeVerifier: "verifier",
+			ID: foundation.NewID(), StateHash: stateHash, BrowserHash: "browser", NonceHash: "nonce-digest", CodeVerifier: "verifier",
 			RedirectPath: "/projects", Intent: constants.OIDCIntentLogin, CreatedAt: now, ExpiresAt: now.Add(time.Minute),
 		}
 		if err := repository.CreateOIDCLoginAttempt(ctx, attempt); err != nil {

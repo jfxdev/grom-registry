@@ -629,7 +629,7 @@ func TestInvalidateEphemeralCredentialsDeletesBothTablesAndRollsBack(t *testing.
 		)`,
 		`CREATE TABLE oidc_login_attempts (
 			id TEXT PRIMARY KEY, state_hash TEXT NOT NULL UNIQUE, browser_hash TEXT NOT NULL,
-			nonce TEXT NOT NULL, code_verifier TEXT NOT NULL, redirect_path TEXT NOT NULL,
+			nonce_hash TEXT NOT NULL, code_verifier TEXT NOT NULL, redirect_path TEXT NOT NULL,
 			intent TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL
 		)`,
@@ -655,7 +655,7 @@ func TestInvalidateEphemeralCredentialsDeletesBothTablesAndRollsBack(t *testing.
 			t.Fatal(err)
 		}
 		if _, err := db.ExecContext(ctx,
-			`INSERT INTO oidc_login_attempts (id, state_hash, browser_hash, nonce, code_verifier, redirect_path, intent, created_at, expires_at)
+			`INSERT INTO oidc_login_attempts (id, state_hash, browser_hash, nonce_hash, code_verifier, redirect_path, intent, created_at, expires_at)
 			 VALUES (?, ?, 'b', 'n', 'v', '/', 'login', ?, ?)`,
 			"attempt-"+suffix, "state-"+suffix, now, now.Add(time.Hour)); err != nil {
 			t.Fatal(err)

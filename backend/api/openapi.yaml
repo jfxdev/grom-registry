@@ -630,6 +630,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "503":
+          # oidc_sync_incomplete: linked users could not be updated, so the
+          # mapping was not saved and the request can be retried.
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/v1/settings/oidc/group-mappings/{mappingId}:
     delete:
       tags: [Identity]
@@ -650,6 +654,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          # oidc_sync_incomplete: linked users could not be updated, so the
+          # mapping was kept and the request can be retried.
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/v1/service-accounts:
     get:
       tags: [Identity]

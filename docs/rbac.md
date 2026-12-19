@@ -134,7 +134,8 @@ session as a password login; it never creates registry or MCP credentials.
 - Grom uses the authorization-code flow with PKCE (S256) and a nonce. Each
   attempt has a single-use state stored only as a hash, expires after 10
   minutes, and is bound to the starting browser through the HttpOnly
-  `grom_oidc` cookie, whose value is also stored only as a hash.
+  `grom_oidc` cookie, whose value is also stored only as a hash. The nonce is
+  stored only as a digest and compared with the ID token's nonce.
 - The ID token signature, issuer, audience, expiry, and nonce are verified.
   Missing email or group claims are read from the userinfo endpoint, whose
   subject must match the ID token.
@@ -149,12 +150,14 @@ session as a password login; it never creates registry or MCP credentials.
   which creates an active regular user without a web password. Disabled users
   are always refused; sign-in never reactivates an account.
 - A user can unlink their identity only while they also have a web password, so
-  an account never loses its last sign-in method. Unlinking re-applies the
-  group mappings with no groups.
+  an account never loses its last sign-in method. Unlinking first revokes
+  every group grant and only then removes the link, so a failure leaves the
+  account linked and a retry finishes the revocation.
 - OpenID Connect sign-in shares the login failure limiter and is drained by
   backup quiescence. Failures are audited as `identity.login_failed` with
-  `method: oidc`; the client secret, codes, tokens, state, and nonce are never
-  logged, returned, or audited.
+  `method: oidc`; the client secret, codes, tokens, state, nonce, and provider
+  response text are never logged, returned, or audited. A link, account, or
+  grant committed before a later failure is still audited.
 
 ### Group mappings
 
@@ -172,6 +175,13 @@ every linked user's last known groups when a mapping is created or deleted.
 - Administrator beats Viewer. For a project, the highest matched role wins.
 - Group sync never demotes the last active administrator; the skipped
   revocation is logged and the next sync retries it.
+- A mapping change is applied to every linked user first and stored only when
+  all of them were updated. Otherwise the change is reverted, the API answers
+  `503 oidc_sync_incomplete`, and the request can be retried; the attempted
+  and reverted grants are audited.
+- Sign-in, profile linking, unlinking, and mapping changes apply groups one at
+  a time in the Grom process, reading the current link and groups, so a stale
+  sync never restores grants another change revoked.
 - Deleting a project deletes its mappings. Changes are audited as
   `projects.membership_upserted`, `projects.membership_removed`,
   `identity.user_promoted_to_system_admin`, `identity.user_promoted_to_system_viewer`,

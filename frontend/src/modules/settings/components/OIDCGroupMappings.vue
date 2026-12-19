@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { listProjects } from '@/modules/projects/api/projects'
+import { useSessionStore } from '@/modules/auth/store/session'
+import { listProjects, projectKeys } from '@/modules/projects/api/projects'
 import { createOIDCGroupMapping, deleteOIDCGroupMapping, getOIDCSettings, listOIDCGroupMappings, oidcKeys } from '@/modules/settings/api/settings'
 import { APIError } from '@/shared/api/client'
 import { oIDCGroupMappingTargetValues, projectRoleValues } from '@/shared/api/generated/schema'
@@ -13,7 +14,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { Copy, Link2, Users } from '@lucide/vue'
 import { computed, ref } from 'vue'
 
-const MAX_PROJECT_PAGES = 20
+// The largest page the API serves, so the selector needs few requests.
+const PROJECT_PAGE_SIZE = 100
 
 const targetLabels: Record<OIDCGroupMappingTarget, string> = {
   administrator: 'Grom administrator',
@@ -24,19 +26,24 @@ const targetOptions = oIDCGroupMappingTargetValues.map((value) => ({ value, labe
 const roleOptions = projectRoleValues.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }))
 
 const queryClient = useQueryClient()
+const session = useSessionStore()
 const settings = useQuery({ queryKey: oidcKeys.settings, queryFn: getOIDCSettings })
 const enabled = computed(() => settings.data.value?.enabled === true)
 const mappings = useQuery({ queryKey: oidcKeys.mappings, queryFn: listOIDCGroupMappings, enabled })
 
+// Loads every project so any of them can be mapped; pagination ends when the
+// server stops returning a cursor.
 async function listMappableProjects() {
   const projects: Project[] = []
+  const seenCursors = new Set<string>()
   let cursor = ''
-  for (let page = 0; page < MAX_PROJECT_PAGES; page++) {
-    const result = await listProjects(cursor)
+  do {
+    const result = await listProjects(cursor, PROJECT_PAGE_SIZE)
     projects.push(...result.items)
-    if (!result.nextCursor) break
-    cursor = result.nextCursor
-  }
+    cursor = result.nextCursor ?? ''
+    if (seenCursors.has(cursor)) break
+    seenCursors.add(cursor)
+  } while (cursor)
   return projects
 }
 const projects = useQuery({ queryKey: ['oidc-mapping-projects'], queryFn: listMappableProjects, enabled })
@@ -52,9 +59,13 @@ const role = ref<ProjectRole>('reader')
 const formError = ref('')
 const copied = ref(false)
 
+// A mapping change can grant or revoke roles of any linked user, including
+// the signed-in administrator, so the account and project views refresh too.
 const refresh = () => Promise.all([
   queryClient.invalidateQueries({ queryKey: oidcKeys.mappings }),
   queryClient.invalidateQueries({ queryKey: oidcKeys.settings }),
+  queryClient.invalidateQueries({ queryKey: projectKeys.all }),
+  session.restore(),
 ])
 
 const create = useMutation({
@@ -62,22 +73,20 @@ const create = useMutation({
     ? { group: group.value.trim(), target: target.value, project: project.value, role: role.value }
     : { group: group.value.trim(), target: target.value }),
   onMutate: () => { formError.value = '' },
-  onSuccess: () => {
-    group.value = ''
-    void refresh()
-  },
+  onSuccess: () => { group.value = '' },
   onError: (caught) => {
     formError.value = caught instanceof APIError ? caught.message : 'Could not create the group mapping'
   },
+  onSettled: () => void refresh(),
 })
 
 const remove = useMutation({
   mutationFn: deleteOIDCGroupMapping,
   onMutate: () => { formError.value = '' },
-  onSuccess: () => void refresh(),
   onError: (caught) => {
     formError.value = caught instanceof APIError ? caught.message : 'Could not delete the group mapping'
   },
+  onSettled: () => void refresh(),
 })
 
 function submit() {

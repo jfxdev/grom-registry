@@ -83,7 +83,7 @@ type oidcLoginAttemptModel struct {
 	ID            string    `bun:"id,pk"`
 	StateHash     string    `bun:"state_hash,notnull,unique"`
 	BrowserHash   string    `bun:"browser_hash,notnull"`
-	Nonce         string    `bun:"nonce,notnull"`
+	NonceHash     string    `bun:"nonce_hash,notnull"`
 	CodeVerifier  string    `bun:"code_verifier,notnull"`
 	RedirectPath  string    `bun:"redirect_path,notnull"`
 	Intent        string    `bun:"intent,notnull"`

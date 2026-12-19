@@ -8,6 +8,7 @@ import (
 	"github.com/jfxdev/grom/backend/internal/foundation"
 	projectdomain "github.com/jfxdev/grom/backend/internal/projects/domain"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect"
 )
 
 type Repository struct {
@@ -91,6 +92,10 @@ func (r *Repository) UpsertMembership(ctx context.Context, membership *projectdo
 	return err
 }
 
+// groupMembershipSyncLockClass namespaces the per-principal advisory lock of
+// group membership syncs ("GRMS").
+const groupMembershipSyncLockClass int32 = 0x47524d53
+
 func (r *Repository) SyncGroupMemberships(
 	ctx context.Context,
 	principal foundation.PrincipalRef,
@@ -99,6 +104,16 @@ func (r *Repository) SyncGroupMemberships(
 	var result foundation.MembershipSyncResult
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		result = foundation.MembershipSyncResult{}
+		if r.db.Dialect().Name() == dialect.PG {
+			// Serialize syncs of one principal before reading its memberships,
+			// so two concurrent syncs cannot each miss the other's inserts. A
+			// principal without memberships has no rows to lock. SQLite already
+			// serializes write transactions.
+			if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?, hashtext(?))",
+				groupMembershipSyncLockClass, principal.Kind+":"+principal.ID.String()); err != nil {
+				return err
+			}
+		}
 		var current []membershipModel
 		if err := tx.NewSelect().Model(&current).
 			Where("principal_kind = ?", principal.Kind).
@@ -135,16 +150,21 @@ func (r *Repository) SyncGroupMemberships(
 				}
 				result.Granted = append(result.Granted, grant)
 			case membership.Source == constants.GrantSourceOIDCGroup && membership.Role != grant.Role:
-				if _, err := tx.NewUpdate().Model((*membershipModel)(nil)).
+				updated, err := tx.NewUpdate().Model((*membershipModel)(nil)).
 					Set("role = ?", grant.Role).
 					Where("project_id = ?", projectID).
 					Where("principal_kind = ?", principal.Kind).
 					Where("principal_id = ?", principal.ID.String()).
 					Where("source = ?", constants.GrantSourceOIDCGroup).
-					Exec(ctx); err != nil {
+					Exec(ctx)
+				if err != nil {
 					return err
 				}
-				result.Changed = append(result.Changed, grant)
+				// A grant an administrator made manual meanwhile is kept and
+				// is not reported as changed.
+				if affected, _ := updated.RowsAffected(); affected > 0 {
+					result.Changed = append(result.Changed, grant)
+				}
 			}
 		}
 		for _, membership := range current {
@@ -154,17 +174,20 @@ func (r *Repository) SyncGroupMemberships(
 			if _, keep := wanted[membership.ProjectID]; keep {
 				continue
 			}
-			if _, err := tx.NewDelete().Model((*membershipModel)(nil)).
+			deleted, err := tx.NewDelete().Model((*membershipModel)(nil)).
 				Where("project_id = ?", membership.ProjectID).
 				Where("principal_kind = ?", principal.Kind).
 				Where("principal_id = ?", principal.ID.String()).
 				Where("source = ?", constants.GrantSourceOIDCGroup).
-				Exec(ctx); err != nil {
+				Exec(ctx)
+			if err != nil {
 				return err
 			}
-			result.Revoked = append(result.Revoked, foundation.ProjectRoleGrant{
-				ProjectID: foundation.ID(membership.ProjectID), Role: membership.Role,
-			})
+			if affected, _ := deleted.RowsAffected(); affected > 0 {
+				result.Revoked = append(result.Revoked, foundation.ProjectRoleGrant{
+					ProjectID: foundation.ID(membership.ProjectID), Role: membership.Role,
+				})
+			}
 		}
 		return nil
 	})

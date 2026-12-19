@@ -25,7 +25,7 @@ func (r *Repository) CreateOIDCLoginAttempt(ctx context.Context, attempt *identi
 		}
 		_, err := tx.NewInsert().Model(&oidcLoginAttemptModel{
 			ID: attempt.ID.String(), StateHash: attempt.StateHash, BrowserHash: attempt.BrowserHash,
-			Nonce: attempt.Nonce, CodeVerifier: attempt.CodeVerifier, RedirectPath: attempt.RedirectPath,
+			NonceHash: attempt.NonceHash, CodeVerifier: attempt.CodeVerifier, RedirectPath: attempt.RedirectPath,
 			Intent: attempt.Intent, UserID: attempt.UserID.String(),
 			CreatedAt: attempt.CreatedAt, ExpiresAt: attempt.ExpiresAt,
 		}).Exec(ctx)
@@ -52,7 +52,7 @@ func (r *Repository) ConsumeOIDCLoginAttempt(ctx context.Context, stateHash stri
 		}
 		attempt = &identity.OIDCLoginAttempt{
 			ID: foundation.ID(model.ID), StateHash: model.StateHash, BrowserHash: model.BrowserHash,
-			Nonce: model.Nonce, CodeVerifier: model.CodeVerifier, RedirectPath: model.RedirectPath,
+			NonceHash: model.NonceHash, CodeVerifier: model.CodeVerifier, RedirectPath: model.RedirectPath,
 			Intent: model.Intent, UserID: foundation.ID(model.UserID),
 			CreatedAt: model.CreatedAt, ExpiresAt: model.ExpiresAt,
 		}
@@ -153,6 +153,9 @@ func (r *Repository) DeleteOIDCIdentity(ctx context.Context, userID foundation.I
 	return nil
 }
 
+// oidcGroupMappingAdvisoryLockKey serializes group-mapping inserts ("GROM_MAP").
+const oidcGroupMappingAdvisoryLockKey int64 = 0x47524f4d5f4d4150
+
 func (r *Repository) ListOIDCGroupMappings(ctx context.Context) ([]identity.OIDCGroupMapping, error) {
 	var models []oidcGroupMappingModel
 	if err := r.db.NewSelect().Model(&models).OrderExpr("group_name ASC, created_at ASC, id ASC").
@@ -168,6 +171,13 @@ func (r *Repository) ListOIDCGroupMappings(ctx context.Context) ([]identity.OIDC
 
 func (r *Repository) CreateOIDCGroupMapping(ctx context.Context, mapping *identity.OIDCGroupMapping) error {
 	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if r.db.Dialect().Name() == dialect.PG {
+			// Serialize writers so two inserts cannot both pass the capacity
+			// check. SQLite already serializes write transactions.
+			if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", oidcGroupMappingAdvisoryLockKey); err != nil {
+				return err
+			}
+		}
 		count, err := tx.NewSelect().Model((*oidcGroupMappingModel)(nil)).Count(ctx)
 		if err != nil {
 			return err

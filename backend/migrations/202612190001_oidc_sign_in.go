@@ -47,7 +47,7 @@ func addOIDCSignIn(ctx context.Context, db *bun.DB) error {
 			id TEXT PRIMARY KEY,
 			state_hash TEXT NOT NULL UNIQUE,
 			browser_hash TEXT NOT NULL,
-			nonce TEXT NOT NULL,
+			nonce_hash TEXT NOT NULL,
 			code_verifier TEXT NOT NULL,
 			redirect_path TEXT NOT NULL,
 			intent TEXT NOT NULL CHECK (intent IN ('login', 'link')),

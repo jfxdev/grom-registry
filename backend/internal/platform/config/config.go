@@ -356,9 +356,14 @@ func readSecretFile(name, path string, maxLength int) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s could not be read", name)
 	}
+	// One trailing line ending is allowed; anything longer is rejected rather
+	// than truncated into a different credential.
 	token := strings.TrimSuffix(strings.TrimSuffix(string(content), "\n"), "\r")
 	if token == "" {
 		return "", fmt.Errorf("%s must not be empty", name)
+	}
+	if len(token) > maxLength {
+		return "", fmt.Errorf("%s must contain at most %d bytes", name, maxLength)
 	}
 	return token, nil
 }

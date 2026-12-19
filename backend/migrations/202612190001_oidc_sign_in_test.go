@@ -52,7 +52,7 @@ func TestAddOIDCSignIn(t *testing.T) {
 		if _, err := db.NewRaw("INSERT INTO user_oidc_identities (id, user_id, issuer, subject, linked_at) VALUES ('c', 'u1', 'https://id', 'other', ?)", now).Exec(ctx); err == nil {
 			t.Fatal("a user was linked twice")
 		}
-		if _, err := db.NewRaw("INSERT INTO oidc_login_attempts (id, state_hash, browser_hash, nonce, code_verifier, redirect_path, intent, created_at, expires_at) VALUES ('x', 's', 'b', 'n', 'v', '/', 'other', ?, ?)", now, now).Exec(ctx); err == nil {
+		if _, err := db.NewRaw("INSERT INTO oidc_login_attempts (id, state_hash, browser_hash, nonce_hash, code_verifier, redirect_path, intent, created_at, expires_at) VALUES ('x', 's', 'b', 'n', 'v', '/', 'other', ?, ?)", now, now).Exec(ctx); err == nil {
 			t.Fatal("an unknown attempt intent was accepted")
 		}
 		valid := []string{

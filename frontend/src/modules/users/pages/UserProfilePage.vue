@@ -2,6 +2,7 @@
 import { getCurrentOIDCIdentity, oidcErrorMessage, oidcIdentityKeys, startCurrentOIDCLink, unlinkCurrentOIDCIdentity } from '@/modules/auth/api/oidc'
 import { changePassword } from '@/modules/auth/api/session'
 import { useSessionStore } from '@/modules/auth/store/session'
+import { projectKeys } from '@/modules/projects/api/projects'
 import { createViewerRegistryToken, listViewerRegistryTokens, revokeViewerRegistryToken, viewerRegistryTokenKeys } from '@/modules/users/api/viewerRegistryTokens'
 import { APIError } from '@/shared/api/client'
 import { Badge } from '@/shared/components/ui/badge'
@@ -29,7 +30,11 @@ const hasActiveRegistryToken = computed(() => (registryTokens.data.value?.length
 
 const route = useRoute()
 const router = useRouter()
-const ssoIdentity = useQuery({ queryKey: oidcIdentityKeys.current, queryFn: getCurrentOIDCIdentity })
+const ssoIdentity = useQuery({
+  queryKey: computed(() => oidcIdentityKeys.current(session.user?.id ?? '')),
+  queryFn: getCurrentOIDCIdentity,
+  enabled: computed(() => Boolean(session.user?.id)),
+})
 const ssoError = ref(oidcErrorMessage(route.query.oidc_error))
 const ssoLinked = ref(route.query.oidc === 'linked')
 if (route.query.oidc !== undefined || route.query.oidc_error !== undefined) {
@@ -55,7 +60,13 @@ const unlinkSSO = useMutation({
     ssoError.value = ''
     ssoLinked.value = false
   },
-  onSuccess: () => void queryClient.invalidateQueries({ queryKey: oidcIdentityKeys.current }),
+  // Unlinking can revoke group-granted roles and memberships, so the account
+  // and project views refresh with the link status.
+  onSuccess: () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: oidcIdentityKeys.all }),
+    queryClient.invalidateQueries({ queryKey: projectKeys.all }),
+    session.restore(),
+  ]),
   onError: (caught) => {
     ssoError.value = caught instanceof APIError && caught.code === 'password_required'
       ? 'Set a password before unlinking: ask an administrator for a password reset link.'

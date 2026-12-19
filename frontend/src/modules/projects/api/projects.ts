@@ -35,7 +35,13 @@ export const projectKeys = {
     ['projects', slug, 'repositories', repositoryId, 'retention-automation'] as const,
 }
 
-export const listProjects = (cursor = '') => apiRequest<ProjectPage>(`/api/v1/projects${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`)
+export const listProjects = (cursor = '', limit?: number) => {
+  const params = new URLSearchParams()
+  if (cursor) params.set('cursor', cursor)
+  if (limit) params.set('limit', String(limit))
+  const suffix = params.toString()
+  return apiRequest<ProjectPage>(`/api/v1/projects${suffix ? `?${suffix}` : ''}`)
+}
 export const getProject = (slug: string) => apiRequest<Project>(`/api/v1/projects/${encodeURIComponent(slug)}`)
 export const createProject = (input: CreateProjectRequest) =>
   apiRequest<Project>('/api/v1/projects', { method: 'POST', body: JSON.stringify(input) })

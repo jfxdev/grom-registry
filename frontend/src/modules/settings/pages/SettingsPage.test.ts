@@ -23,6 +23,10 @@ vi.mock('../api/settings', () => ({
   oidcKeys: { settings: ['oidc-settings'], mappings: ['oidc-group-mappings'] },
 }))
 
+vi.mock('@/modules/auth/store/session', () => ({
+  useSessionStore: () => ({ restore: vi.fn() }),
+}))
+
 function overview(overrides = {}) {
   return {
     schedule: { enabled: false, window: { start: '03:00', durationMinutes: 120, timezone: 'UTC' }, nextRunAt: null, lastAttempt: null },

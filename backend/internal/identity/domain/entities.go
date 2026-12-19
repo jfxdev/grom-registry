@@ -117,12 +117,13 @@ type OIDCIdentity struct {
 }
 
 // OIDCLoginAttempt is a single-use, short-lived authorization request. Only
-// hashes of the state and of the browser binding secret are stored.
+// digests of the state, the browser binding secret, and the nonce are stored;
+// the PKCE verifier must stay readable to redeem the code.
 type OIDCLoginAttempt struct {
 	ID           foundation.ID
 	StateHash    string
 	BrowserHash  string
-	Nonce        string
+	NonceHash    string
 	CodeVerifier string
 	RedirectPath string
 	Intent       string

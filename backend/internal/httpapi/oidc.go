@@ -43,6 +43,7 @@ func (s *Server) startOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	begin, err := s.oidc.Begin(r.Context(), constants.OIDCIntentLogin, "", safeRedirectPath(r.URL.Query().Get("redirect")))
 	if err != nil {
+		// Provider errors carry only a category and an HTTP status.
 		s.logger.Warn("start OpenID Connect sign-in", "error", err)
 		s.redirectOIDCFailure(w, r, constants.OIDCIntentLogin, oidcFailureUnavailable)
 		return
@@ -80,9 +81,15 @@ func (s *Server) completeOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		code := identityapp.OIDCFailureCode(err)
 		var failure *identityapp.OIDCFailure
 		if !errors.As(err, &failure) || code == identityapp.OIDCFailureProvider {
-			// Provider and storage errors are logged, never shown.
-			s.logger.Warn("complete OpenID Connect sign-in", "error", err)
+			// Provider and storage errors are logged, never shown. Provider
+			// errors carry only a category and an HTTP status, never the
+			// provider's response text.
+			s.logger.Warn("complete OpenID Connect sign-in", "reason", code, "error", err)
 		}
+		// A link, an account, or group grants may have committed before the
+		// failure; audit them so the history matches the stored state.
+		s.auditOIDCLink(r, completion)
+		s.auditGroupSync(r, systemPrincipal(), "oidc_sign_in", completion.Sync)
 		if code != identityapp.OIDCFailureAccessDenied {
 			s.recordAuthenticationFailure(s.loginLimiter, telemetry.LimiterLogin, limiterKey, telemetry.ChannelWeb, telemetry.ReasonOIDCRejected)
 		}
@@ -98,14 +105,7 @@ func (s *Server) completeOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginLimiter.success(limiterKey)
 	user := completion.User
 	actor := principalForUser(user)
-	if completion.LinkedBy == "created" {
-		_ = s.recordAudit(r, actor, constants.AuditUserCreated, constants.AuditResourceUser, user.ID,
-			map[string]any{"source": "oidc"})
-	}
-	if completion.LinkedBy != "" {
-		_ = s.recordAudit(r, actor, constants.AuditOIDCIdentityLinked, constants.AuditResourceUser, user.ID,
-			map[string]any{"via": completion.LinkedBy})
-	}
+	s.auditOIDCLink(r, completion)
 	s.auditGroupSync(r, systemPrincipal(), "oidc_sign_in", completion.Sync)
 	if completion.Intent == constants.OIDCIntentLink {
 		http.Redirect(w, r, oidcProfilePath+"?oidc=linked", http.StatusFound)
@@ -119,6 +119,21 @@ func (s *Server) completeOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		target = oidcDefaultPath
 	}
 	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// auditOIDCLink records the account creation and link a callback committed.
+func (s *Server) auditOIDCLink(r *http.Request, completion *identityapp.OIDCCompletion) {
+	if completion == nil || completion.User == nil || completion.LinkedBy == "" {
+		return
+	}
+	user := completion.User
+	actor := principalForUser(user)
+	if completion.LinkedBy == "created" {
+		_ = s.recordAudit(r, actor, constants.AuditUserCreated, constants.AuditResourceUser, user.ID,
+			map[string]any{"source": "oidc"})
+	}
+	_ = s.recordAudit(r, actor, constants.AuditOIDCIdentityLinked, constants.AuditResourceUser, user.ID,
+		map[string]any{"via": completion.LinkedBy})
 }
 
 func (s *Server) redirectOIDCFailure(w http.ResponseWriter, r *http.Request, intent, code string) {
@@ -187,15 +202,24 @@ func (s *Server) auditGroupSync(r *http.Request, actor foundation.PrincipalRef, 
 	}
 }
 
-func (s *Server) resyncOIDCUsers(r *http.Request) {
-	outcomes, err := s.oidc.ResyncLinkedUsers(r.Context())
+// auditMappingChange records every group-sync change a mapping change made,
+// including changes a failed attempt made and then reverted.
+func (s *Server) auditMappingChange(r *http.Request, change *identityapp.OIDCMappingChange) {
+	if change == nil {
+		return
+	}
 	actor := principalForUser(userFromContext(r.Context()))
-	for _, outcome := range outcomes {
+	for _, outcome := range change.Outcomes {
 		s.auditGroupSync(r, actor, "mapping_change", outcome)
 	}
-	if err != nil {
-		s.logger.Error("apply OpenID Connect group mappings to linked users", "error", err)
-	}
+}
+
+// writeMappingSyncFailure reports a mapping change that was not committed
+// because linked users could not all be updated.
+func (s *Server) writeMappingSyncFailure(w http.ResponseWriter, r *http.Request, err error) {
+	s.logger.Error("apply OpenID Connect group mappings to linked users", "error", err)
+	writeError(w, r, http.StatusServiceUnavailable, "oidc_sync_incomplete",
+		"Linked users could not be updated, so the group mapping change was not applied. Try again.")
 }
 
 func systemPrincipal() foundation.PrincipalRef {
@@ -235,6 +259,7 @@ func (s *Server) startCurrentUserOIDCLink(w http.ResponseWriter, r *http.Request
 	user := userFromContext(r.Context())
 	begin, err := s.oidc.Begin(r.Context(), constants.OIDCIntentLink, user.ID, oidcProfilePath)
 	if err != nil {
+		// Provider errors carry only a category and an HTTP status.
 		s.logger.Warn("start OpenID Connect link", "error", err)
 		writeError(w, r, http.StatusServiceUnavailable, "oidc_unavailable", "The OpenID Connect provider is unavailable")
 		return
@@ -251,6 +276,9 @@ func (s *Server) unlinkCurrentUserOIDCIdentity(w http.ResponseWriter, r *http.Re
 	}
 	user := userFromContext(r.Context())
 	outcome, err := s.oidc.Unlink(r.Context(), user)
+	// Revocations that committed before a failure are audited too; the link
+	// itself stays until a retry finishes them.
+	s.auditGroupSync(r, principalForUser(user), "oidc_unlink", outcome)
 	switch {
 	case errors.Is(err, identityapp.ErrOIDCPasswordRequired):
 		writeError(w, r, http.StatusConflict, "password_required", "Ask an administrator for a password reset link before removing the only sign-in method")
@@ -263,7 +291,6 @@ func (s *Server) unlinkCurrentUserOIDCIdentity(w http.ResponseWriter, r *http.Re
 		return
 	}
 	_ = s.recordAudit(r, principalForUser(user), constants.AuditOIDCIdentityUnlinked, constants.AuditResourceUser, user.ID, nil)
-	s.auditGroupSync(r, principalForUser(user), "oidc_unlink", outcome)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -395,7 +422,8 @@ func (s *Server) createOIDCGroupMapping(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "Only project mappings take a project and a role")
 		return
 	}
-	mapping, err := s.oidc.CreateGroupMapping(r.Context(), input.Group, input.Target, projectID, input.Role)
+	change, err := s.oidc.CreateGroupMapping(r.Context(), input.Group, input.Target, projectID, input.Role)
+	s.auditMappingChange(r, change)
 	switch {
 	case errors.Is(err, identityapp.ErrInvalidOIDCGroupMapping):
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "Group mapping is invalid")
@@ -406,13 +434,16 @@ func (s *Server) createOIDCGroupMapping(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, identitydomain.ErrOIDCGroupMappingLimit):
 		writeError(w, r, http.StatusConflict, "mapping_limit", "The group mapping limit has been reached")
 		return
+	case errors.Is(err, identityapp.ErrOIDCSyncIncomplete):
+		s.writeMappingSyncFailure(w, r, err)
+		return
 	case err != nil:
 		s.internalError(w, r, err)
 		return
 	}
+	mapping := change.Mapping
 	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditOIDCGroupMappingCreated,
 		constants.AuditResourceOIDCGroupMapping, mapping.ID, oidcMappingAuditMetadata(*mapping))
-	s.resyncOIDCUsers(r)
 	writeJSON(w, http.StatusCreated, s.oidcGroupMappingResponse(r, *mapping))
 }
 
@@ -429,18 +460,22 @@ func (s *Server) deleteOIDCGroupMapping(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, http.StatusNotFound, "not_found", "Group mapping not found")
 		return
 	}
-	mapping, err := s.oidc.DeleteGroupMapping(r.Context(), foundation.ID(mappingID))
-	if errors.Is(err, sql.ErrNoRows) {
+	change, err := s.oidc.DeleteGroupMapping(r.Context(), foundation.ID(mappingID))
+	s.auditMappingChange(r, change)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		writeError(w, r, http.StatusNotFound, "not_found", "Group mapping not found")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, identityapp.ErrOIDCSyncIncomplete):
+		s.writeMappingSyncFailure(w, r, err)
+		return
+	case err != nil:
 		s.internalError(w, r, err)
 		return
 	}
+	mapping := change.Mapping
 	_ = s.recordAudit(r, principalForUser(userFromContext(r.Context())), constants.AuditOIDCGroupMappingDeleted,
 		constants.AuditResourceOIDCGroupMapping, mapping.ID, oidcMappingAuditMetadata(*mapping))
-	s.resyncOIDCUsers(r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -456,9 +491,14 @@ func oidcMappingAuditMetadata(mapping identitydomain.OIDCGroupMapping) map[strin
 // safeRedirectPath accepts only a relative application path, so the sign-in
 // redirect can never leave Grom or land on an API endpoint.
 func safeRedirectPath(raw string) string {
-	if raw == "" || len(raw) > constants.MaxOIDCRedirectLength || !strings.HasPrefix(raw, "/") ||
-		strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\") ||
-		strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+	if raw == "" || len(raw) > constants.MaxOIDCRedirectLength || raw[0] != '/' {
+		return ""
+	}
+	// "//host" and "/\\host" are protocol-relative URLs to another origin.
+	if len(raw) > 1 && (raw[1] == '/' || raw[1] == '\\') {
+		return ""
+	}
+	if strings.ContainsAny(raw, "\\") || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
 		return ""
 	}
 	parsed, err := url.Parse(raw)

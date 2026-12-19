@@ -61,6 +61,10 @@ func TestLoadRejectsInvalidOIDCConfiguration(t *testing.T) {
 	if err := os.WriteFile(secretFile, []byte("file-secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	oversizedFile := filepath.Join(t.TempDir(), "oversized")
+	if err := os.WriteFile(oversizedFile, []byte(strings.Repeat("s", 5000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	valid := map[string]string{"GROM_OIDC_ISSUER_URL": "https://id.example.com", "GROM_OIDC_CLIENT_ID": "grom"}
 	with := func(changes map[string]string) map[string]string {
 		values := map[string]string{}
@@ -88,6 +92,7 @@ func TestLoadRejectsInvalidOIDCConfiguration(t *testing.T) {
 		{name: "long display name", values: with(map[string]string{"GROM_OIDC_DISPLAY_NAME": strings.Repeat("x", 65)}), wantErr: "GROM_OIDC_DISPLAY_NAME"},
 		{name: "claim with spaces", values: with(map[string]string{"GROM_OIDC_GROUPS_CLAIM": "my groups"}), wantErr: "single claim name"},
 		{name: "invalid boolean", values: with(map[string]string{"GROM_OIDC_AUTO_CREATE_USERS": "yes"}), wantErr: "GROM_OIDC_AUTO_CREATE_USERS"},
+		{name: "oversized secret file", values: with(map[string]string{"GROM_OIDC_CLIENT_SECRET_FILE": oversizedFile}), wantErr: "at most 4096 bytes"},
 		{name: "missing secret file", values: with(map[string]string{"GROM_OIDC_CLIENT_SECRET_FILE": filepath.Join(t.TempDir(), "missing")}), wantErr: "could not be opened"},
 	}
 	for _, test := range tests {

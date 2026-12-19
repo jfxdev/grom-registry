@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   startCurrentOIDCLink: vi.fn(),
   unlinkCurrentOIDCIdentity: vi.fn(),
   replace: vi.fn(),
+  restore: vi.fn(),
   query: {} as Record<string, string>,
   user: {
     id: '8a24b252-3aa7-4cc7-8384-52441dab9f1d',
@@ -51,6 +52,7 @@ vi.mock('vue-router', () => ({
 vi.mock('@/modules/auth/store/session', () => ({
   useSessionStore: () => ({
     user: mocks.user,
+    restore: mocks.restore,
   }),
 }))
 
@@ -75,6 +77,8 @@ describe('UserProfilePage', () => {
     mocks.startCurrentOIDCLink.mockReset()
     mocks.unlinkCurrentOIDCIdentity.mockReset()
     mocks.replace.mockReset()
+    mocks.restore.mockReset()
+    mocks.restore.mockResolvedValue(undefined)
     mocks.query = {}
     mocks.getCurrentOIDCIdentity.mockResolvedValue({ enabled: false, linked: false, passwordSet: true })
   })
@@ -190,6 +194,8 @@ describe('UserProfilePage', () => {
 
     expect(mocks.unlinkCurrentOIDCIdentity).toHaveBeenCalled()
     expect(mocks.getCurrentOIDCIdentity).toHaveBeenCalledTimes(2)
+    // Unlinking can revoke group-granted roles, so the session is reloaded.
+    expect(mocks.restore).toHaveBeenCalled()
   })
 
   it('keeps the only sign-in method of an account without a password', async () => {

@@ -368,8 +368,8 @@ insecure private HTTP. Discovery is lazy, so an unreachable provider never
 blocks startup or readiness.
 
 1. `GET /auth/oidc/login` (or `POST /api/v1/me/oidc-identity/link` from a
-   signed-in profile) stores a hashed single-use state, PKCE verifier, nonce,
-   redirect path, and intent in `oidc_login_attempts`, sets the HttpOnly
+   signed-in profile) stores digests of a single-use state and the nonce, the
+   PKCE verifier, the redirect path, and the intent in `oidc_login_attempts`, sets the HttpOnly
    `grom_oidc` browser cookie (Path `/auth/oidc`), and redirects to the
    provider.
 2. `GET /auth/oidc/callback` consumes the attempt, checks the browser cookie,

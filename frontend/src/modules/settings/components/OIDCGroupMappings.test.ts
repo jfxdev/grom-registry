@@ -12,6 +12,11 @@ const mocks = vi.hoisted(() => ({
   createOIDCGroupMapping: vi.fn(),
   deleteOIDCGroupMapping: vi.fn(),
   listProjects: vi.fn(),
+  restore: vi.fn(),
+}))
+
+vi.mock('@/modules/auth/store/session', () => ({
+  useSessionStore: () => ({ restore: mocks.restore }),
 }))
 
 vi.mock('@/modules/settings/api/settings', () => ({
@@ -24,6 +29,7 @@ vi.mock('@/modules/settings/api/settings', () => ({
 
 vi.mock('@/modules/projects/api/projects', () => ({
   listProjects: mocks.listProjects,
+  projectKeys: { all: ['projects'] },
 }))
 
 const enabledSettings = {
@@ -63,6 +69,7 @@ describe('OIDCGroupMappings', () => {
     mocks.getOIDCSettings.mockResolvedValue(enabledSettings)
     mocks.listOIDCGroupMappings.mockResolvedValue([])
     mocks.listProjects.mockResolvedValue({ items: [{ id: 'p1', slug: 'payments', name: 'Payments' }] })
+    mocks.restore.mockResolvedValue(undefined)
   })
 
   afterEach(() => {
@@ -142,5 +149,38 @@ describe('OIDCGroupMappings', () => {
     await wrapper.get('button[aria-label="Delete mapping for grom-viewers"]').trigger('click')
     await flushPromises()
     expect(mocks.deleteOIDCGroupMapping).toHaveBeenCalledWith('m1', expect.any(Object))
+  })
+
+  it('offers every project, however many pages they span', async () => {
+    mocks.listProjects
+      .mockResolvedValueOnce({ items: [{ id: 'p1', slug: 'payments', name: 'Payments' }], nextCursor: 'page-2' })
+      .mockResolvedValueOnce({ items: [{ id: 'p2', slug: 'billing', name: 'Billing' }] })
+    mocks.createOIDCGroupMapping.mockResolvedValue({})
+    wrapper = mountSection()
+    await flushPromises()
+
+    expect(mocks.listProjects).toHaveBeenNthCalledWith(1, '', 100)
+    expect(mocks.listProjects).toHaveBeenNthCalledWith(2, 'page-2', 100)
+    await wrapper.get('input[placeholder="grom-admins"]').setValue('billing-dev')
+    await choose(wrapper, 'Mapped project', 'Billing (billing)')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.createOIDCGroupMapping).toHaveBeenCalledWith({ group: 'billing-dev', target: 'project', project: 'billing', role: 'reader' })
+  })
+
+  it('reports an incomplete sync and refreshes the account and mappings', async () => {
+    mocks.createOIDCGroupMapping.mockRejectedValue(new APIError(503, 'oidc_sync_incomplete', 'Linked users could not be updated, so the group mapping change was not applied. Try again.'))
+    wrapper = mountSection()
+    await flushPromises()
+
+    await wrapper.get('input[placeholder="grom-admins"]').setValue('grom-admins')
+    await choose(wrapper, 'Mapping target', 'Grom administrator')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('was not applied')
+    expect(mocks.listOIDCGroupMappings).toHaveBeenCalledTimes(2)
+    expect(mocks.restore).toHaveBeenCalled()
   })
 })
