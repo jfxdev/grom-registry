@@ -38,6 +38,13 @@ lifecycle deletion, and garbage collection remove that content. Upstream credent
 configuration and are not stored in the application database or recovery
 bundles.
 
+OpenID Connect identity links, each linked user's last known groups, group
+mappings, and the source (`manual` or `oidc_group`) of every system role and
+project membership are ordinary database rows and are included in every
+recovery point. The OpenID Connect client secret is deployment configuration
+and is never stored in the database or recovery bundles. In-flight sign-in
+attempts are short-lived and are discarded on the first boot after a restore.
+
 ## Creating a recovery point
 
 Only an administrator can start the operation through the backup
@@ -113,9 +120,9 @@ Restoration is staged: targets receive data only after the full validation
 succeeds.
 
 On the first normal boot, Grom applies compatible migrations, invalidates
-restored web sessions and reset links, records the recovery in audit history,
-and consumes the restore marker. Service-account keys return to the recovery
-point's state. Revocations after that point are not included and should be
+restored web sessions, reset links, and OpenID Connect sign-in attempts,
+records the recovery in audit history, and consumes the restore marker.
+Service-account keys return to the recovery point's state. Revocations after that point are not included and should be
 rotated after an incident.
 
 ## Accounted usage by repository and project

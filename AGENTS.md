@@ -412,7 +412,8 @@ or total capacity belongs to host/provider monitoring.
   every request so revocation, expiry, and disabled owners apply immediately;
   never cache the authentication result itself, and never extend the cache to
   web sessions or passwords.
-- Bootstrap creates the only initially defined administrator. Every
+- Bootstrap creates the only initially defined administrator. The sign-in
+  form must never prefill an email or password. Every
   later user is created as a regular user with a reveal-once registration link
   to choose an initial password and remains disabled until the link is consumed;
   only an active administrator may promote a user to administrator. The account
@@ -431,6 +432,30 @@ or total capacity belongs to host/provider monitoring.
   fallback. SMTP credentials, reset URLs, tokens, email bodies, and recipients
   must never enter logs or audit metadata. Registration links remain manual
   unless an explicit product decision changes that scope.
+- OpenID Connect sign-in is optional, configured only by `GROM_OIDC_*`
+  environment variables, and creates the same web session as a password
+  login; it never authenticates `/auth/token` or `/mcp`. Keep authorization
+  code + PKCE S256 + nonce, a single-use state stored only as a hash and bound
+  to the `grom_oidc` HttpOnly cookie (Path `/auth/oidc`, also stored only as a
+  hash), the shared login failure limiter, and backup quiescence on
+  `/auth/oidc/*`. Redirect targets must stay same-origin paths. Match identities
+  by issuer and subject; link by email only when the provider marks it
+  verified, and keep the explicit profile link bound to the session user who
+  started it so administrators can always link. Never auto-create users unless
+  `GROM_OIDC_AUTO_CREATE_USERS=true`, never reactivate a disabled user, and
+  refuse to unlink an account that has no password. The client secret,
+  codes, tokens, state, and nonce never enter logs, audit metadata, API
+  responses, the database, or backups; discovery stays lazy so an unreachable
+  provider never blocks startup.
+- OIDC group mappings are administrator-only and map a group to the
+  administrator role, the Viewer role, or one project role. They are applied on
+  every sign-in and re-applied to every linked user's stored groups when a
+  mapping changes. Grants carry `users.system_role_source` or
+  `project_memberships.source`; sync may change or revoke only `oidc_group`
+  grants, never `manual` ones, and must never demote the last active
+  administrator. A manual role change or promotion converts a grant to
+  `manual`. Identity applies project grants only through the Projects
+  application service, and project deletion deletes its mappings.
 - API tokens are normally credentials owned by service accounts. The sole exception is a Viewer's profile-scoped, reveal-once registry token: it is revocable by that Viewer and must always grant only `pull` from projects with explicit membership. It must never grant `push` or `delete`, even if the Viewer has a Writer or Admin project membership. Do not add tokens for other user roles or a global user-token page.
 - A service account may have at most three active access keys. Keep enforcement
   and the paginated list's active/max counts server-authoritative; the UI must

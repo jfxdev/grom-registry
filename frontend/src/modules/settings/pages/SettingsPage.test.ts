@@ -9,12 +9,18 @@ const mocks = vi.hoisted(() => ({
   getInstallationDiagnostics: vi.fn(),
   getGarbageCollectionOverview: vi.fn(),
   runGarbageCollection: vi.fn(),
+  getOIDCSettings: vi.fn(),
 }))
 
 vi.mock('../api/settings', () => ({
   getInstallationDiagnostics: mocks.getInstallationDiagnostics,
   getGarbageCollectionOverview: mocks.getGarbageCollectionOverview,
   runGarbageCollection: mocks.runGarbageCollection,
+  getOIDCSettings: mocks.getOIDCSettings,
+  listOIDCGroupMappings: vi.fn().mockResolvedValue([]),
+  createOIDCGroupMapping: vi.fn(),
+  deleteOIDCGroupMapping: vi.fn(),
+  oidcKeys: { settings: ['oidc-settings'], mappings: ['oidc-group-mappings'] },
 }))
 
 function overview(overrides = {}) {
@@ -51,6 +57,8 @@ describe('SettingsPage', () => {
     mocks.getInstallationDiagnostics.mockReset()
     mocks.runGarbageCollection.mockReset()
     mocks.getGarbageCollectionOverview.mockReset()
+    mocks.getOIDCSettings.mockReset()
+    mocks.getOIDCSettings.mockResolvedValue({ enabled: false, autoCreateUsers: false, linkedUsers: 0 })
     mocks.getInstallationDiagnostics.mockResolvedValue(diagnostics())
     mocks.getGarbageCollectionOverview.mockResolvedValue(overview())
     mocks.runGarbageCollection.mockResolvedValue({ reclaimedBytes: 1024, durationMs: 4000 })

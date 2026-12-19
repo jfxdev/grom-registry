@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getCurrentOIDCIdentity, oidcErrorMessage, oidcIdentityKeys, startCurrentOIDCLink, unlinkCurrentOIDCIdentity } from '@/modules/auth/api/oidc'
 import { changePassword } from '@/modules/auth/api/session'
 import { useSessionStore } from '@/modules/auth/store/session'
 import { createViewerRegistryToken, listViewerRegistryTokens, revokeViewerRegistryToken, viewerRegistryTokenKeys } from '@/modules/users/api/viewerRegistryTokens'
@@ -8,8 +9,9 @@ import { Button } from '@/shared/components/ui/button'
 import { Card } from '@/shared/components/ui/card'
 import { Input } from '@/shared/components/ui/input'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { CheckCircle2, Copy, KeyRound, Trash2, UserRound } from '@lucide/vue'
+import { CheckCircle2, Copy, KeyRound, Link2, Trash2, Unlink, UserRound } from '@lucide/vue'
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 const session = useSessionStore()
 const currentPassword = ref('')
@@ -24,6 +26,42 @@ const queryClient = useQueryClient()
 const isViewer = computed(() => session.user?.systemViewer === true)
 const registryTokens = useQuery({ queryKey: viewerRegistryTokenKeys.all, queryFn: listViewerRegistryTokens, enabled: isViewer })
 const hasActiveRegistryToken = computed(() => (registryTokens.data.value?.length ?? 0) > 0)
+
+const route = useRoute()
+const router = useRouter()
+const ssoIdentity = useQuery({ queryKey: oidcIdentityKeys.current, queryFn: getCurrentOIDCIdentity })
+const ssoError = ref(oidcErrorMessage(route.query.oidc_error))
+const ssoLinked = ref(route.query.oidc === 'linked')
+if (route.query.oidc !== undefined || route.query.oidc_error !== undefined) {
+  const query = { ...route.query }
+  delete query.oidc
+  delete query.oidc_error
+  void router.replace({ query })
+}
+
+const linkSSO = useMutation({
+  mutationFn: startCurrentOIDCLink,
+  onMutate: () => {
+    ssoError.value = ''
+    ssoLinked.value = false
+  },
+  onSuccess: (authorization) => window.location.assign(authorization.authorizationUrl),
+  onError: () => { ssoError.value = 'The identity provider is unavailable. Try again later.' },
+})
+
+const unlinkSSO = useMutation({
+  mutationFn: unlinkCurrentOIDCIdentity,
+  onMutate: () => {
+    ssoError.value = ''
+    ssoLinked.value = false
+  },
+  onSuccess: () => void queryClient.invalidateQueries({ queryKey: oidcIdentityKeys.current }),
+  onError: (caught) => {
+    ssoError.value = caught instanceof APIError && caught.code === 'password_required'
+      ? 'Set a password before unlinking: ask an administrator for a password reset link.'
+      : caught instanceof APIError ? caught.message : 'Could not unlink the account'
+  },
+})
 
 const change = useMutation({
   mutationFn: changePassword,
@@ -107,6 +145,30 @@ async function copyRegistryToken() { await navigator.clipboard.writeText(reveale
         </dl>
       </Card>
 
+      <Card v-if="ssoIdentity.data.value?.enabled">
+        <div class="profile-heading">
+          <Link2 :size="22" class="text-accent" />
+          <div><h2 class="text-lg font-semibold">Single sign-on</h2><p class="mt-1 text-sm text-muted-foreground">Sign in with {{ ssoIdentity.data.value.displayName }}. Group mappings are applied at every sign-in.</p></div>
+        </div>
+        <dl class="profile-details">
+          <div>
+            <dt>Status</dt>
+            <dd><Badge :tone="ssoIdentity.data.value.linked ? 'success' : 'neutral'">{{ ssoIdentity.data.value.linked ? 'Linked' : 'Not linked' }}</Badge></dd>
+          </div>
+          <div v-if="ssoIdentity.data.value.linked">
+            <dt>Last single sign-on</dt>
+            <dd>{{ ssoIdentity.data.value.lastLoginAt ? new Date(ssoIdentity.data.value.lastLoginAt).toLocaleString() : 'Not used yet' }}</dd>
+          </div>
+        </dl>
+        <p v-if="ssoLinked" class="success-message mt-4" role="status"><CheckCircle2 :size="16" /> Your account is now linked.</p>
+        <p v-if="ssoError" class="error-text mt-4" role="alert">{{ ssoError }}</p>
+        <div class="mt-5 flex justify-end">
+          <Button v-if="ssoIdentity.data.value.linked" variant="outline" :loading="unlinkSSO.isPending.value" :disabled="!ssoIdentity.data.value.passwordSet" @click="unlinkSSO.mutate()"><Unlink :size="16" /> Unlink {{ ssoIdentity.data.value.displayName }}</Button>
+          <Button v-else :loading="linkSSO.isPending.value" @click="linkSSO.mutate()"><Link2 :size="16" /> Link {{ ssoIdentity.data.value.displayName }}</Button>
+        </div>
+        <p v-if="ssoIdentity.data.value.linked && !ssoIdentity.data.value.passwordSet" class="mt-3 text-sm text-muted-foreground">This account has no password, so single sign-on is its only sign-in method.</p>
+      </Card>
+
       <Card v-if="isViewer">
         <div class="profile-heading">
           <KeyRound :size="22" class="text-accent" />
@@ -125,7 +187,7 @@ async function copyRegistryToken() { await navigator.clipboard.writeText(reveale
         </ul>
       </Card>
 
-      <Card>
+      <Card v-if="ssoIdentity.data.value?.passwordSet !== false">
         <div class="profile-heading">
           <KeyRound :size="22" class="text-accent" />
           <div>

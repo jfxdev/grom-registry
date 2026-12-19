@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import { oidcErrorMessage, oidcLoginURL } from '@/modules/auth/api/oidc'
 import { useSessionStore } from '@/modules/auth/store/session'
 import { APIError } from '@/shared/api/client'
+import { getDeployment } from '@/shared/api/deployment'
 import { CrystalDivider, GromBrand } from '@/shared/components/brand'
 import { Button } from '@/shared/components/ui/button'
 import { Input } from '@/shared/components/ui/input'
 import { ROUTES } from '@/shared/constants'
-import { Eye, EyeOff, ShieldCheck } from '@lucide/vue'
-import { ref } from 'vue'
+import { Eye, EyeOff, LogIn, ShieldCheck } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 const session = useSessionStore()
@@ -17,6 +19,21 @@ const password = ref('')
 const error = ref('')
 const loading = ref(false)
 const showPassword = ref(false)
+const oidcDisplayName = ref('')
+const oidcError = oidcErrorMessage(route.query.oidc_error)
+const oidcHref = computed(() => oidcLoginURL(typeof route.query.redirect === 'string' ? route.query.redirect : undefined))
+
+function continueWithOIDC() {
+  window.location.assign(oidcHref.value)
+}
+
+onMounted(async () => {
+  try {
+    oidcDisplayName.value = (await getDeployment()).oidc?.displayName ?? ''
+  } catch {
+    oidcDisplayName.value = ''
+  }
+})
 
 async function submit() {
   error.value = ''
@@ -86,10 +103,16 @@ async function submit() {
         </div>
 
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <p v-else-if="oidcError" class="error-text" role="alert">{{ oidcError }}</p>
 
         <Button type="submit" class="signin-submit" :loading="loading">
           {{ loading ? 'Signing in…' : 'Sign in' }}
         </Button>
+
+        <template v-if="oidcDisplayName">
+          <div class="signin-separator" aria-hidden="true"><span>or</span></div>
+          <Button variant="outline" class="signin-oidc" @click="continueWithOIDC"><LogIn :size="17" aria-hidden="true" /> Continue with {{ oidcDisplayName }}</Button>
+        </template>
 
         <div class="signin-compatibility">
           <ShieldCheck :size="16" aria-hidden="true" />
@@ -253,6 +276,29 @@ async function submit() {
   min-height: 3rem;
   margin-top: 0.15rem;
   font-size: 0.95rem;
+}
+
+.signin-separator {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.signin-separator::before,
+.signin-separator::after {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+  content: "";
+}
+
+.signin-oidc {
+  width: 100%;
+  min-height: 2.75rem;
 }
 
 .signin-compatibility {

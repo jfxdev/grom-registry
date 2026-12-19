@@ -7,6 +7,12 @@ import SignInPage from './SignInPage.vue'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   signIn: vi.fn(),
+  getDeployment: vi.fn(),
+  query: {} as Record<string, string>,
+}))
+
+vi.mock('@/shared/api/deployment', () => ({
+  getDeployment: mocks.getDeployment,
 }))
 
 vi.mock('@/modules/auth/store/session', () => ({
@@ -14,7 +20,7 @@ vi.mock('@/modules/auth/store/session', () => ({
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
+  useRoute: () => ({ query: mocks.query }),
   useRouter: () => ({ push: mocks.push }),
 }))
 
@@ -22,6 +28,9 @@ describe('SignInPage', () => {
   beforeEach(() => {
     mocks.push.mockReset()
     mocks.signIn.mockReset()
+    mocks.getDeployment.mockReset()
+    mocks.getDeployment.mockResolvedValue({ profile: 'strict', insecureHttp: false })
+    mocks.query = {}
   })
 
   it('toggles password visibility with an accessible control', async () => {
@@ -71,5 +80,36 @@ describe('SignInPage', () => {
 
     expect(mocks.signIn).toHaveBeenCalledWith('operator@example.com', 'password')
     expect(mocks.push).toHaveBeenCalledWith('/projects')
+  })
+
+  it('hides single sign-on when the installation does not advertise it', async () => {
+    const wrapper = mount(SignInPage)
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('Continue with')
+  })
+
+  it('starts single sign-on with the requested redirect', async () => {
+    mocks.getDeployment.mockResolvedValue({ profile: 'strict', insecureHttp: false, oidc: { displayName: 'Pocket ID' } })
+    mocks.query = { redirect: '/projects/team' }
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, assign })
+    const wrapper = mount(SignInPage)
+    await flushPromises()
+
+    const button = wrapper.findAll('button').find((candidate) => candidate.text().includes('Continue with Pocket ID'))
+    expect(button).toBeDefined()
+    await button!.trigger('click')
+
+    expect(assign).toHaveBeenCalledWith('/auth/oidc/login?redirect=%2Fprojects%2Fteam')
+    vi.unstubAllGlobals()
+  })
+
+  it('explains a single sign-on failure returned by the callback', async () => {
+    mocks.query = { oidc_error: 'not_linked' }
+    const wrapper = mount(SignInPage)
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('No Grom account is linked to this identity')
   })
 })
