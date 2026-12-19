@@ -12,7 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
-const email = ref('admin@grom.local')
+const email = ref('')
 const password = ref('')
 const error = ref('')
 const loading = ref(false)

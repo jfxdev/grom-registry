@@ -54,15 +54,22 @@ describe('SignInPage', () => {
     expect(mocks.push).not.toHaveBeenCalled()
   })
 
+  it('does not prefill a default administrator email', () => {
+    const wrapper = mount(SignInPage)
+
+    expect((wrapper.get('input[autocomplete="email"]').element as HTMLInputElement).value).toBe('')
+  })
+
   it('redirects to projects after a successful sign-in', async () => {
     mocks.signIn.mockResolvedValue(undefined)
     const wrapper = mount(SignInPage)
 
+    await wrapper.get('input[autocomplete="email"]').setValue('operator@example.com')
     await wrapper.get('input[autocomplete="current-password"]').setValue('password')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(mocks.signIn).toHaveBeenCalledWith('admin@grom.local', 'password')
+    expect(mocks.signIn).toHaveBeenCalledWith('operator@example.com', 'password')
     expect(mocks.push).toHaveBeenCalledWith('/projects')
   })
 })
