@@ -62,13 +62,18 @@ func (l *authenticationFailureLimiter) allow(key string, now time.Time) (bool, t
 	return true, 0
 }
 
-func (l *authenticationFailureLimiter) failure(key string, now time.Time) {
+// failure records a failed attempt and reports whether it moved the client
+// from allowed to blocked.
+func (l *authenticationFailureLimiter) failure(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	entry, exists := l.entries[key]
+	wasBlocked := exists && now.Before(entry.blockedUntil)
 	if !exists || now.Sub(entry.windowStarted) >= l.failureWindow {
-		entry = authenticationFailure{windowStarted: now}
+		// A failure from a request admitted before the block can arrive after
+		// the window; starting a new window must not lift an active block.
+		entry = authenticationFailure{windowStarted: now, blockedUntil: entry.blockedUntil}
 	}
 	entry.failures++
 	entry.lastSeen = now
@@ -77,6 +82,13 @@ func (l *authenticationFailureLimiter) failure(key string, now time.Time) {
 	}
 	l.entries[key] = entry
 	l.enforceBound(now)
+	return !wasBlocked && now.Before(entry.blockedUntil)
+}
+
+func (l *authenticationFailureLimiter) trackedClients() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.entries)
 }
 
 func (l *authenticationFailureLimiter) success(key string) {

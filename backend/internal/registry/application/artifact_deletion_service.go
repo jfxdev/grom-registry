@@ -18,6 +18,7 @@ type ArtifactDeletionService struct {
 	inventory    *InventoryService
 	distribution DistributionMetadata
 	audit        AuditRecorder
+	metrics      OperationMetrics
 	now          func() time.Time
 }
 
@@ -164,6 +165,18 @@ func (s *ArtifactDeletionService) Execute(
 	if err := s.store.CreateArtifactDeletion(ctx, deletion); err != nil {
 		return nil, err
 	}
+	var deletedDigests []string
+	if s.metrics != nil {
+		defer func() {
+			// A deletion still marked running here stopped before Distribution
+			// was called, so it reports as failed.
+			status := deletion.Status
+			if status == constants.ArtifactDeletionRunning {
+				status = constants.ArtifactDeletionFailed
+			}
+			s.metrics.ArtifactDeletion(status, len(deletedDigests))
+		}()
+	}
 	if s.audit != nil {
 		if err := s.audit.Record(ctx, actor, constants.AuditArtifactDeletionStarted,
 			constants.AuditResourceArtifactDeletion, deletion.ID, map[string]any{
@@ -180,7 +193,8 @@ func (s *ArtifactDeletionService) Execute(
 	}
 
 	fullRepository := projectSlug + "/" + repository
-	deletedDigests, deleteErr := deleteManifestTree(
+	var deleteErr error
+	deletedDigests, deleteErr = deleteManifestTree(
 		ctx, s.distribution, fullRepository, deletion.Digest, preview.AffectedTags, preview.ChildDigests, currentInventory,
 	)
 	if deleteErr != nil {

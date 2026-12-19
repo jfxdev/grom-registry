@@ -106,3 +106,79 @@ func TestTokenServicePullThroughProjectsNeverGrantExternalPush(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenServiceReportsScopeDecisionsAndGrantedProject(t *testing.T) {
+	signer, err := signing.LoadOrCreate(filepath.Join(t.TempDir(), "key.pem"), filepath.Join(t.TempDir(), "cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &tokenProjectStore{
+		project:    &projectdomain.Project{ID: "project", Slug: "mirror", Mode: constants.ProjectModePullThrough},
+		membership: &projectdomain.Membership{ProjectID: "project", Role: constants.RoleReader},
+	}
+	service := NewTokenService(projectapp.New(store), nil, signer, time.Minute)
+	decisions := map[string]bool{}
+	service.SetScopeDecisionObserver(func(action string, granted bool) { decisions[action] = granted })
+
+	raw, _, _, err := service.Issue(context.Background(), "registry-client", foundation.PrincipalRef{
+		Kind: constants.PrincipalServiceAccount, ID: "account",
+	}, "", []string{"repository:mirror/library/alpine:pull,push,delete"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]bool{"pull": true, "push": false, "delete": false}
+	if len(decisions) != len(expected) {
+		t.Fatalf("expected decisions %v, got %v", expected, decisions)
+	}
+	for action, granted := range expected {
+		if decisions[action] != granted {
+			t.Fatalf("expected %s granted=%t, got %v", action, granted, decisions)
+		}
+	}
+
+	now := time.Now()
+	if project := service.GrantedProject(raw, "mirror/library/alpine", now); project != "mirror" {
+		t.Fatalf("expected the granted project, got %q", project)
+	}
+	// A transfer that started while the token was valid keeps its attribution
+	// even when it completes after expiry; a request started later does not.
+	if project := service.GrantedProject(raw, "mirror/library/alpine", now.Add(30*time.Second)); project != "mirror" {
+		t.Fatalf("expected the granted project before expiry, got %q", project)
+	}
+	if project := service.GrantedProject(raw, "mirror/library/alpine", now.Add(2*time.Minute)); project != "" {
+		t.Fatalf("expected no project for a request started after expiry, got %q", project)
+	}
+	if project := service.GrantedProject(raw, "other/app", now); project != "" {
+		t.Fatalf("expected no project for an ungranted repository, got %q", project)
+	}
+	if project := service.GrantedProject("not-a-token", "mirror/library/alpine", now); project != "" {
+		t.Fatalf("expected no project for an invalid token, got %q", project)
+	}
+	empty, err := service.IssueInternal("client", []Access{{Type: "repository", Name: "mirror/library/alpine"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project := service.GrantedProject(empty, "mirror/library/alpine", now); project != "" {
+		t.Fatalf("expected no project for a grant without actions, got %q", project)
+	}
+}
+
+// BenchmarkGrantedProject measures the per-request cost metrics add to /v2
+// traffic: one signature verification after the response completes.
+func BenchmarkGrantedProject(b *testing.B) {
+	signer, err := signing.LoadOrCreate(filepath.Join(b.TempDir(), "key.pem"), filepath.Join(b.TempDir(), "cert.pem"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	service := NewTokenService(nil, nil, signer, time.Minute)
+	raw, err := service.IssueInternal("client", []Access{{Type: "repository", Name: "team/app", Actions: []string{"pull"}}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for range b.N {
+		if service.GrantedProject(raw, "team/app", time.Now()) != "team" {
+			b.Fatal("expected the granted project")
+		}
+	}
+}

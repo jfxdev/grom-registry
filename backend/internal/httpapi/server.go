@@ -33,6 +33,7 @@ import (
 	platformdiagnostics "github.com/jfxdev/grom/backend/internal/platform/diagnostics"
 	"github.com/jfxdev/grom/backend/internal/platform/maintenance"
 	"github.com/jfxdev/grom/backend/internal/platform/registrymaintenance"
+	"github.com/jfxdev/grom/backend/internal/platform/telemetry"
 	projectapp "github.com/jfxdev/grom/backend/internal/projects/application"
 	projectdomain "github.com/jfxdev/grom/backend/internal/projects/domain"
 	registryapp "github.com/jfxdev/grom/backend/internal/registry/application"
@@ -71,6 +72,7 @@ type Server struct {
 	automation          *automation.Scheduler
 	garbageCollector    *automation.GarbageCollector
 	mcpHandler          http.Handler
+	metrics             *telemetry.Metrics
 }
 
 type currentUserKey struct{}
@@ -88,6 +90,9 @@ type OperationalOptions struct {
 	// the shared manual and scheduled collection path. Both may be nil.
 	Automation       *automation.Scheduler
 	GarbageCollector *automation.GarbageCollector
+	// Metrics records Prometheus instrumentation; nil disables it. The scrape
+	// endpoint is served by a separate listener, never by this router.
+	Metrics *telemetry.Metrics
 }
 
 func New(
@@ -140,10 +145,13 @@ func New(
 		passwordResetMailer: operationalOptions.PasswordResetMailer,
 		automation:          operationalOptions.Automation,
 		garbageCollector:    operationalOptions.GarbageCollector,
+		metrics:             operationalOptions.Metrics,
 	}
 	if server.maintenance == nil {
 		server.maintenance = maintenance.New()
 	}
+	server.metrics.RegisterLimiter(telemetry.LimiterLogin, server.loginLimiter.trackedClients)
+	server.metrics.RegisterLimiter(telemetry.LimiterRegistry, server.registryLimiter.trackedClients)
 	server.mcpHandler = server.newMCPHandler(operationalOptions.Version)
 	server.router = server.routes()
 	return server, nil
@@ -171,8 +179,9 @@ func (s *Server) routes() chi.Router {
 	router.Get("/api/v1/deployment", s.getDeployment)
 	router.Get("/auth/token", s.exchangeRegistryToken)
 	router.With(s.requireAPITokenBearer).Handle(constants.MCPPath, s.mcpHandler)
-	router.Handle("/v2/", s.gateway)
-	router.Handle("/v2/*", s.gateway)
+	registryGateway := s.metrics.InstrumentRegistry(s.gateway, s.registryMetricsProject)
+	router.Handle("/v2/", registryGateway)
+	router.Handle("/v2/*", registryGateway)
 
 	if s.enableDocs {
 		router.Get("/api/openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
@@ -380,12 +389,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	limiterKey := authenticationLimiterKey(r)
 	if allowed, retryAfter := s.loginLimiter.allow(limiterKey, time.Now()); !allowed {
+		s.metrics.AuthRateLimited(telemetry.ChannelWeb)
 		writeRateLimitError(w, r, retryAfter)
 		return
 	}
 	raw, user, err := s.identity.Login(r.Context(), input.Email, input.Password)
 	if err != nil {
-		s.loginLimiter.failure(limiterKey, time.Now())
+		s.recordAuthenticationFailure(s.loginLimiter, telemetry.LimiterLogin, limiterKey, telemetry.ChannelWeb, telemetry.ReasonInvalidCredentials)
 		_ = s.recordAudit(r, anonymousPrincipal(), constants.AuditLoginFailed, constants.AuditResourceAuthentication, "", map[string]any{"reason": "invalid_credentials"})
 		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "Invalid email or password")
 		return
@@ -2120,12 +2130,15 @@ func parseTagSort(raw string) (registrydomain.TagSort, error) {
 func (s *Server) exchangeRegistryToken(w http.ResponseWriter, r *http.Request) {
 	limiterKey := authenticationLimiterKey(r)
 	if allowed, retryAfter := s.registryLimiter.allow(limiterKey, time.Now()); !allowed {
+		s.metrics.AuthRateLimited(telemetry.ChannelRegistry)
+		s.metrics.TokenRequest(telemetry.TokenRateLimited)
 		writeRateLimitError(w, r, retryAfter)
 		return
 	}
 	username, rawToken, ok := r.BasicAuth()
 	if !ok {
-		s.registryLimiter.failure(limiterKey, time.Now())
+		s.recordAuthenticationFailure(s.registryLimiter, telemetry.LimiterRegistry, limiterKey, telemetry.ChannelRegistry, telemetry.ReasonMissingCredentials)
+		s.metrics.TokenRequest(telemetry.TokenUnauthenticated)
 		_ = s.recordAudit(r, anonymousPrincipal(), constants.AuditRegistryAuthFailed, constants.AuditResourceAuthentication, "", map[string]any{"reason": "missing_basic_auth"})
 		w.Header().Set("WWW-Authenticate", `Basic realm="Grom Registry"`)
 		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "API token required")
@@ -2137,7 +2150,8 @@ func (s *Server) exchangeRegistryToken(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, identityapp.ErrRegistryAccessNotGranted) {
 			reason = "metadata_only_key"
 		}
-		s.registryLimiter.failure(limiterKey, time.Now())
+		s.recordAuthenticationFailure(s.registryLimiter, telemetry.LimiterRegistry, limiterKey, telemetry.ChannelRegistry, reason)
+		s.metrics.TokenRequest(telemetry.TokenUnauthenticated)
 		_ = s.recordAudit(r, anonymousPrincipal(), constants.AuditRegistryAuthFailed, constants.AuditResourceAuthentication, "", map[string]any{"reason": reason, "username": username})
 		w.Header().Set("WWW-Authenticate", `Basic realm="Grom Registry"`)
 		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "Invalid registry credentials")
@@ -2148,9 +2162,11 @@ func (s *Server) exchangeRegistryToken(w http.ResponseWriter, r *http.Request) {
 		r.Context(), username, principal, r.URL.Query().Get("service"), r.URL.Query()["scope"],
 	)
 	if err != nil {
+		s.metrics.TokenRequest(telemetry.TokenError)
 		s.internalError(w, r, err)
 		return
 	}
+	s.metrics.TokenRequest(telemetry.TokenIssued)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": token, "access_token": token, "expires_in": expiresIn, "issued_at": issuedAt,
 	})
@@ -2207,6 +2223,7 @@ func (s *Server) maintenanceGate(next http.Handler) http.Handler {
 		}
 		leave, allowed := s.maintenance.Enter()
 		if !allowed {
+			s.metrics.MaintenanceRejection(maintenanceSurface(r))
 			w.Header().Set("Retry-After", "5")
 			writeError(w, r, http.StatusServiceUnavailable, "maintenance_active", "Backup maintenance is in progress; retry this operation shortly")
 			return
@@ -2214,6 +2231,42 @@ func (s *Server) maintenanceGate(next http.Handler) http.Handler {
 		defer leave()
 		next.ServeHTTP(w, r)
 	})
+}
+
+func maintenanceSurface(r *http.Request) string {
+	normalizedPath := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
+	switch {
+	case normalizedPath == "/v2" || strings.HasPrefix(normalizedPath, "/v2/"):
+		return telemetry.SurfaceRegistry
+	case normalizedPath == "/auth/token":
+		return telemetry.SurfaceToken
+	case normalizedPath == constants.MCPPath:
+		return telemetry.SurfaceMCP
+	default:
+		return telemetry.SurfaceAPI
+	}
+}
+
+// recordAuthenticationFailure feeds the failure limiter and records the
+// bounded failure reason plus any resulting lockout.
+func (s *Server) recordAuthenticationFailure(
+	limiter *authenticationFailureLimiter, limiterName, limiterKey, channel, reason string,
+) {
+	if limiter.failure(limiterKey, time.Now()) {
+		s.metrics.AuthLockout(limiterName)
+	}
+	s.metrics.AuthFailure(channel, reason)
+}
+
+// registryMetricsProject attributes a completed /v2 request to a project only
+// when its bearer token is a verified Grom grant for that repository, so
+// arbitrary request paths never become metric labels.
+func (s *Server) registryMetricsProject(r *http.Request, repository string, started time.Time) string {
+	rawToken, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || s.registryTokens == nil {
+		return ""
+	}
+	return s.registryTokens.GrantedProject(rawToken, repository, started)
 }
 
 func requiresQuiescenceTracking(r *http.Request) bool {
@@ -2337,7 +2390,8 @@ func (s *Server) spa(w http.ResponseWriter, r *http.Request) {
 	// MCP clients probe /.well-known/ for OAuth metadata; they must receive a
 	// JSON 404 rather than the SPA's HTML.
 	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/auth/") || strings.HasPrefix(r.URL.Path, "/v2/") ||
-		strings.HasPrefix(r.URL.Path, constants.MCPPath+"/") || strings.HasPrefix(r.URL.Path, "/.well-known/") {
+		strings.HasPrefix(r.URL.Path, constants.MCPPath+"/") || strings.HasPrefix(r.URL.Path, "/.well-known/") ||
+		r.URL.Path == constants.MetricsPath || strings.HasPrefix(r.URL.Path, constants.MetricsPath+"/") {
 		writeError(w, r, http.StatusNotFound, "not_found", "Endpoint not found")
 		return
 	}

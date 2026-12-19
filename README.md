@@ -41,6 +41,7 @@ web interface for access, images, and recovery.
 - [Operations](#operations)
   - [Backup and recovery](#backup-and-recovery)
   - [Scheduled maintenance](#scheduled-maintenance)
+  - [Prometheus metrics](#prometheus-metrics)
   - [Releases and upgrades](#releases-and-upgrades)
 - [Compatibility policy](#compatibility-policy)
 - [Development](#development)
@@ -64,6 +65,7 @@ web interface for access, images, and recovery.
 - Live-versus-historical repository inventory, safe image-index deletion
   previews, and manual retention runs.
 - Built-in backup and loopback-only recovery.
+- Optional Prometheus metrics on a separate, token-protected listener.
 
 ### How access works
 
@@ -357,6 +359,117 @@ result. **Installation → Maintenance** shows the collection schedule and recen
 collections with reclaimed space and duration. Manual retention and collection
 keep working as before.
 
+### Prometheus metrics
+
+Grom can expose Prometheus metrics on a dedicated listener. Metrics are off by
+default and are never served by the public listener, where `/metrics` returns
+a JSON 404.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GROM_METRICS_ENABLED` | `false` | Start the metrics listener. The other variables are rejected while this is `false`. |
+| `GROM_METRICS_ADDRESS` | `:9464` | Listener address, `host:port`. Must not reuse the `GROM_HTTP_ADDRESS` port. |
+| `GROM_METRICS_AUTH_TOKEN` | — | Bearer token that every scrape must present. |
+| `GROM_METRICS_AUTH_TOKEN_FILE` | — | Path to a file holding the token instead, for Docker or Kubernetes secrets. One trailing newline is ignored. |
+| `GROM_METRICS_STORAGE_INTERVAL` | `15m` | How often storage gauges are refreshed in the background. At least `1m`. |
+
+Set at most one of the two token variables. A token has 32 to 4096 visible
+ASCII characters; generate one with `openssl rand -hex 32`. The `strict`
+profile refuses to start with metrics enabled and no token. Other profiles
+allow an unauthenticated listener and log a warning, so keep that port on a
+private network. Grom keeps only a SHA-256 digest of the token in memory,
+compares it in constant time, and never logs, exposes, or backs it up. Rotate it
+by changing the variable or file and restarting Grom.
+
+The Compose stack does not publish the metrics port. Run Prometheus on the same
+Compose network and scrape `grom:9464`:
+
+```yaml
+scrape_configs:
+  - job_name: grom
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/grom-metrics-token
+    static_configs:
+      - targets: ["grom:9464"]
+```
+
+With Docker secrets, mount the token and point `GROM_METRICS_AUTH_TOKEN_FILE` at
+it, for example `/run/secrets/grom_metrics_token`. The file must be readable by
+the `grom` user (UID 100).
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `grom_registry_operations_total` | `project`, `action`, `outcome` | Completed `/v2` requests. |
+| `grom_registry_request_duration_seconds` | `action`, `endpoint` | `/v2` latency histogram, including streamed transfer time. |
+| `grom_registry_requests_in_flight` | `action` | `/v2` requests being served. |
+| `grom_registry_received_bytes_total`, `grom_registry_sent_bytes_total` | `project` | Bytes streamed through the gateway. |
+| `grom_registry_token_requests_total` | `result` | `/auth/token` exchanges: `issued`, `unauthenticated`, `rate_limited`, `error`. |
+| `grom_registry_token_scope_actions_total` | `action`, `decision` | Requested repository actions, `granted` or `denied`, in issued tokens. |
+| `grom_auth_failures_total` | `channel`, `reason` | Rejected web, registry, and MCP credentials. |
+| `grom_auth_rate_limited_total` | `channel` | Requests refused by the failure limiter. |
+| `grom_auth_lockouts_total` | `limiter` | Client addresses that became blocked. |
+| `grom_auth_limiter_tracked_clients` | `limiter` | Addresses the limiter currently tracks. |
+| `grom_maintenance_rejections_total` | `surface` | Requests refused while backup or garbage collection was active. |
+| `grom_registry_manifest_requests_total` | `project`, `action`, `outcome` | Artifact pulls (manifest `GET`) and pushes (manifest `PUT`). `HEAD` checks and blob transfers are not counted. |
+| `grom_registry_artifact_deletions_total` | `status` | Manual artifact deletions: `completed` or `failed`. |
+| `grom_registry_artifact_deleted_manifests_total` | — | Manifests removed by manual artifact deletions. |
+| `grom_pull_through_requests_total` | `upstream`, `outcome` | Pull-through manifest resolutions: `cache_hit`, `imported`, `stale` (local tag served after a failed refresh), or `failed`. |
+| `grom_pull_through_imports_total` | `upstream`, `result` | Upstream copies: `success` or `failed`. |
+| `grom_pull_through_import_duration_seconds` | `upstream` | Upstream copy duration. |
+| `grom_pull_through_imports_in_flight` | — | Upstream copies holding an import slot. |
+| `grom_lifecycle_runs_total` | `trigger`, `status` | Retention runs: `completed`, `partially_completed`, or `failed`. |
+| `grom_lifecycle_manifests_total` | `trigger`, `result` | Run items: `deleted`, `skipped`, or `failed`. |
+| `grom_lifecycle_run_duration_seconds` | `trigger` | Retention run duration. |
+| `grom_gc_runs_total` | `trigger`, `result` | Garbage collections: `completed`, `failed`, `busy` (other maintenance active), or `not_started`. |
+| `grom_gc_duration_seconds` | `trigger` | Duration of finished collections. |
+| `grom_gc_reclaimed_bytes_total` | — | Physical bytes reclaimed by completed collections. |
+| `grom_gc_last_success_timestamp_seconds` | — | Unix time of the latest completed collection since startup; `0` until one completes. |
+| `grom_storage_physical_used_bytes` | — | Regular-file bytes in local Distribution storage. |
+| `grom_storage_physical_measured_timestamp_seconds` | — | When the physical value was measured. |
+| `grom_storage_accounted_bytes` | `project` | Inventory-accounted bytes per project. |
+| `grom_storage_accounted_measured_timestamp_seconds` | — | When accounted usage was refreshed. |
+| `grom_storage_refresh_failures_total` | `source` | Failed background measurements: `physical` or `accounted`. |
+| `grom_storage_refresh_skipped_total` | — | Refreshes skipped during backup or garbage-collection maintenance. |
+| `grom_database_info` | `engine`, `migration` | Database engine and latest migration applied at startup. |
+| `grom_database_migrations_applied` | — | Migrations applied at startup. |
+| `go_sql_*` | `db_name` | Database connection-pool statistics. |
+| `grom_build_info` | `version`, `goversion` | Running build. |
+| `grom_metrics_scrape_auth_failures_total` | — | Scrapes rejected for a missing or invalid token. |
+
+Standard `go_*` and `process_*` metrics are included. `action` is `pull`,
+`push`, `delete`, or `other`. `outcome` is `success`, `unauthorized`, `denied`,
+`not_found`, `conflict`, `client_error`, `server_error`, or `canceled`.
+`endpoint` is `base`, `manifest`, `blob`, `blob_upload`, `tags`, `referrers`,
+`catalog`, or `other`.
+`trigger` is `manual` or `scheduled`, and `upstream` is `dockerhub` or `ghcr`.
+
+Storage gauges come from a background refresh every
+`GROM_METRICS_STORAGE_INTERVAL`, not from the scrape. The physical value needs
+the registry maintenance agent and is also updated after each completed
+garbage collection. Without the agent it is never emitted. A gauge stays absent
+until its first successful measurement, so alert on the `*_measured_timestamp_seconds`
+age rather than on a zero value. A refresh is skipped while a backup or
+garbage collection is running. A backup or collection that starts during a
+refresh waits for it, and a refresh is limited to one minute. After a
+failure or skip, the next attempt comes within a minute. Only projects whose
+usage snapshot is `ready` are reported. Pending or stale snapshots are
+omitted, and an unavailable read fails the refresh and keeps the previous
+values. At most 1,000 projects get their own `grom_storage_accounted_bytes`
+series, ranked by size; the rest are summed under `_other`.
+
+Labels are bounded. On request metrics, `project` is set only when the
+request's bearer token was a verified Grom grant for that repository when the
+request started, and stays empty otherwise. After 1,000 distinct projects, further ones share `_other`.
+On `grom_storage_accounted_bytes`, `project` is an existing project's slug. No label carries a tag, digest,
+token, username, client address, or request path. The project label does reveal
+project names to anyone who can scrape, so protect the listener accordingly.
+A scrape reads only in-memory state and never queries the database, Distribution,
+or storage. The instrumentation counts bytes as they stream and never buffers or
+delays uploads and downloads. A transfer aborted mid-stream is counted as
+`canceled`.
+
 ### Releases and upgrades
 
 Stable tags publish the application image to `ghcr.io/jfxdev/grom-registry` and
@@ -421,6 +534,8 @@ requires an approved exception, a documented migration path, and release
 notes. This policy covers the published management API, token endpoint, and
 MCP tools; Docker and ORAS-based OCI clients are the supported registry-client
 compatibility surface. It does not claim S3 or multi-instance support.
+Prometheus metric and label names are operational output, not part of this
+contract; release notes call out any rename or removal.
 
 ## Development
 

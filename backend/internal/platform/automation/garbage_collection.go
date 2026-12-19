@@ -47,7 +47,28 @@ type GarbageCollector struct {
 	collector Collector
 	gate      MaintenanceGate
 	audit     AuditRecorder
+	metrics   GarbageCollectionMetrics
 	now       func() time.Time
+}
+
+// GarbageCollectionMetrics receives the bounded outcome of every collection
+// attempt: completed, failed, busy (another maintenance operation was active),
+// or not_started (the drain or the run record failed). It must not block.
+type GarbageCollectionMetrics interface {
+	GarbageCollection(trigger, result string, duration time.Duration, reclaimedBytes, bytesAfter int64)
+}
+
+// Garbage-collection attempt results reported to GarbageCollectionMetrics.
+const (
+	CollectionCompleted  = "completed"
+	CollectionFailed     = "failed"
+	CollectionBusy       = "busy"
+	CollectionNotStarted = "not_started"
+)
+
+// SetMetrics installs an optional metrics sink. Call it during startup.
+func (g *GarbageCollector) SetMetrics(metrics GarbageCollectionMetrics) {
+	g.metrics = metrics
 }
 
 func NewGarbageCollector(store *Store, collector Collector, gate MaintenanceGate, audit AuditRecorder) *GarbageCollector {
@@ -62,6 +83,40 @@ func NewGarbageCollector(store *Store, collector Collector, gate MaintenanceGate
 // be stored or audited, Run returns the completed run with an error wrapping
 // ErrCollectionNotRecorded.
 func (g *GarbageCollector) Run(ctx context.Context, trigger string, actor foundation.PrincipalRef, drainTimeout time.Duration) (*GarbageCollectionRun, error) {
+	run, err := g.run(ctx, trigger, actor, drainTimeout)
+	if g.metrics != nil {
+		g.observe(trigger, run, err)
+	}
+	return run, err
+}
+
+func (g *GarbageCollector) observe(trigger string, run *GarbageCollectionRun, err error) {
+	switch {
+	case run == nil && errors.Is(err, ErrMaintenanceActive):
+		g.metrics.GarbageCollection(trigger, CollectionBusy, 0, 0, 0)
+	case run == nil || run.Status == constants.GarbageCollectionRunning:
+		g.metrics.GarbageCollection(trigger, CollectionNotStarted, 0, 0, 0)
+	default:
+		var duration time.Duration
+		if run.DurationMs != nil {
+			duration = time.Duration(*run.DurationMs) * time.Millisecond
+		}
+		if run.Status != constants.GarbageCollectionCompleted {
+			g.metrics.GarbageCollection(trigger, CollectionFailed, duration, 0, 0)
+			return
+		}
+		var reclaimed, after int64 = 0, -1
+		if run.ReclaimedBytes != nil {
+			reclaimed = *run.ReclaimedBytes
+		}
+		if run.BytesAfter != nil {
+			after = *run.BytesAfter
+		}
+		g.metrics.GarbageCollection(trigger, CollectionCompleted, duration, reclaimed, after)
+	}
+}
+
+func (g *GarbageCollector) run(ctx context.Context, trigger string, actor foundation.PrincipalRef, drainTimeout time.Duration) (*GarbageCollectionRun, error) {
 	drainCtx := ctx
 	if drainTimeout > 0 {
 		var cancel context.CancelFunc

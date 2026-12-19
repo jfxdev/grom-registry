@@ -259,6 +259,8 @@ func TestArtifactDeletionPersistsAndMarksInventory(t *testing.T) {
 	service := NewArtifactDeletionService(
 		store, NewRepositoryService(store), inventory, distribution, audit,
 	)
+	metrics := &recordingMetrics{}
+	service.SetMetrics(metrics)
 
 	result, err := service.Execute(
 		context.Background(), projectID, "payments", "api", "dev", "cleanup",
@@ -277,6 +279,9 @@ func TestArtifactDeletionPersistsAndMarksInventory(t *testing.T) {
 		audit.actions[0] != constants.AuditArtifactDeletionStarted ||
 		audit.actions[1] != constants.AuditArtifactDeletionCompleted {
 		t.Fatalf("unexpected audit actions: %#v", audit.actions)
+	}
+	if len(metrics.deletions) != 1 || metrics.deletions[0] != "completed/1" {
+		t.Fatalf("expected one completed deletion of one manifest in metrics, got %v", metrics.deletions)
 	}
 }
 
@@ -471,6 +476,8 @@ func TestArtifactDeletionDoesNotReachDistributionWhenStartAuditFails(t *testing.
 		store, NewRepositoryService(store), inventory, distribution,
 		&deletionTestAudit{err: errors.New("audit unavailable")},
 	)
+	metrics := &recordingMetrics{}
+	service.SetMetrics(metrics)
 
 	deletion, err := service.Execute(
 		context.Background(), projectID, "payments", "api", "dev", "cleanup",
@@ -486,6 +493,9 @@ func TestArtifactDeletionDoesNotReachDistributionWhenStartAuditFails(t *testing.
 	}
 	if store.deletion == nil || store.deletion.Status != constants.ArtifactDeletionFailed {
 		t.Fatalf("expected persisted failed deletion operation, got %#v", store.deletion)
+	}
+	if len(metrics.deletions) != 1 || metrics.deletions[0] != "failed/0" {
+		t.Fatalf("expected one failed deletion in metrics, got %v", metrics.deletions)
 	}
 }
 

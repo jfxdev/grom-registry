@@ -146,9 +146,11 @@ build from `backend`; its two matrix jobs are advisory until an explicit branch
 ruleset change makes them required.
 `Production Image Smoke (Docker)` builds the root Dockerfile from a clean
 checkout, verifies the final image declares the non-root `grom` user, and
-checks health, readiness, API documentation, the registry bearer challenge, and
-that `/mcp` rejects an unauthenticated request with a bearer challenge, through an
-isolated public Compose stack.
+checks health, readiness, API documentation, the registry bearer challenge,
+that `/mcp` rejects an unauthenticated request with a bearer challenge, and that
+the public listener answers `/metrics` with 404 while the in-container metrics
+listener refuses a scrape without its bearer token and serves one with it,
+through an isolated public Compose stack.
 `.github/workflows/release.yml` runs through manual dispatch for a manually
 created stable `vMAJOR.MINOR.PATCH` draft GitHub Release. It publishes the
 application image and the dedicated
@@ -192,6 +194,46 @@ per page. Local snapshot deletion is administrator-only, requires UI
 confirmation, resolves only a validated backup UUID, and must remain serialized
 against creation and download. Deleting a local snapshot must never affect an
 already downloaded bundle.
+
+Prometheus metrics live in `backend/internal/platform/telemetry` and are served
+only by the dedicated listener in `cmd/grom` (`GROM_METRICS_ENABLED`,
+`GROM_METRICS_ADDRESS`), never by the public router, which must keep answering
+`/metrics` with a JSON 404. Configuration is environment-only.
+`GROM_METRICS_AUTH_TOKEN` or `GROM_METRICS_AUTH_TOKEN_FILE` (never both) sets a
+static scrape bearer token. The `strict` profile must refuse metrics without
+one, and the other metrics variables are rejected while metrics are disabled.
+Keep only the token's SHA-256 digest, from configuration onward
+(`MetricsConfig.AuthTokenDigest`), and compare it in constant time. Stat the
+token file and reject non-regular files before opening it.
+Never log it, return it, persist it, or include it in backups. Never put file
+contents in configuration errors. Keep label values bounded: closed enums
+normalised in the telemetry package. On request metrics, a `project` label
+comes only from `TokenService.GrantedProject` (a verified JWT grant for that
+exact repository), capped at `MaxMetricsProjectLabels`. On accounted storage it
+comes from existing project slugs, with the top `MaxMetricsProjectLabels` by
+size and the rest summed into `_other`. Never add tag, digest,
+token, username, address, or path labels. A scrape must not query the
+database, Distribution, or storage. Read migration state once at startup and
+pool state from `sql.DBStats`. Storage gauges come only from the background
+`RunStorageRefresh` (`GROM_METRICS_STORAGE_INTERVAL`, at least one minute). It
+must hold a `maintenance.Controller.Enter` admission for the whole
+measurement, so backup and garbage collection drain it rather than overlap
+it. It is skipped when admission is refused. It must stay bounded by
+`MetricsStorageMeasureTimeout`, below the two-minute drain. It must not emit a
+gauge before its first successful measurement: never report an unmeasured
+value as zero. Export only `ready` accounted snapshots and fail the refresh on
+an `unavailable` read. The `/v2` instrumentation stays inside
+`maintenanceGate`, records only after the request completes (in a `defer`, so
+an `http.ErrAbortHandler` abort is counted as `canceled` and still re-panics),
+attributes with the token as of the request's start time, counts bytes
+without buffering, and keeps `Flush` and `Unwrap` on its response writer. A
+streaming test guards this. Domain and application packages must not import
+Prometheus; they report through optional callbacks or narrow interfaces such
+as `TokenService.SetScopeDecisionObserver`, `registryapp.OperationMetrics`, and
+`automation.GarbageCollectionMetrics`. Keep their outcome constants identical
+to the telemetry labels; `cmd/grom/metrics_test.go` checks this. Report a
+lifecycle run, deletion, or collection once, after its final status is known. Keep `github.com/prometheus/client_golang`
+pinned and covered by `govulncheck`.
 
 Installation diagnostics stay administrator-only, read-only, and uncached. They
 must perform fresh, independent checks per request so one unavailable component

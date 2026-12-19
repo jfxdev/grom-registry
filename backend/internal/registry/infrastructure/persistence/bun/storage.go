@@ -17,9 +17,9 @@ import (
 	"github.com/uptrace/bun/dialect"
 )
 
-const storageReady = "ready"
-const storageStale = "stale"
-const storagePending = "pending"
+const storageReady = constants.StorageUsageReady
+const storageStale = constants.StorageUsageStale
+const storagePending = constants.StorageUsagePending
 
 // StorageUsageForProject is intentionally a Registry-owned query. Projects
 // calls it through InventoryService rather than reading Registry tables.

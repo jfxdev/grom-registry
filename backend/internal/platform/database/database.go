@@ -43,6 +43,7 @@ type Diagnostics struct {
 type MigrationDiagnostics struct {
 	Status         string
 	AppliedVersion string
+	AppliedCount   int
 	AppliedAt      *time.Time
 }
 
@@ -98,6 +99,7 @@ func Inspect(ctx context.Context, db *bun.DB, kind Kind) Diagnostics {
 			continue
 		}
 		result.Migration.AppliedVersion = migration.Name
+		result.Migration.AppliedCount++
 		appliedAt := migration.MigratedAt.UTC()
 		result.Migration.AppliedAt = &appliedAt
 	}
