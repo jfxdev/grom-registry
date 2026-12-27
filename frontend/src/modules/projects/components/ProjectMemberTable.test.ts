@@ -109,6 +109,18 @@ describe('ProjectMemberTable', () => {
     await waitFor(() => expect(screen.getByText('5 total')).toBeTruthy())
   })
 
+  it('keeps loaded members visible and warns when a refresh fails', async () => {
+    serveMembers(buildMembers('user', 1))
+    const { queryClient } = renderTable('user', 'Users')
+    expect(await screen.findByText('member-1')).toBeTruthy()
+
+    mocks.listMembers.mockRejectedValue(new APIError(500, 'internal_error', 'Membership lookup failed'))
+    await queryClient.invalidateQueries({ queryKey: projectKeys.members('docker') })
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Membership lookup failed')
+    expect(screen.getByText('member-1')).toBeTruthy()
+  })
+
   it('shows a load failure instead of an empty project', async () => {
     mocks.listMembers.mockRejectedValue(new APIError(500, 'internal_error', 'Membership lookup failed'))
     renderTable('user', 'Users')

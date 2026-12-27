@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,6 +127,21 @@ func TestListMembershipsReachesEveryMemberOfEachKind(t *testing.T) {
 				t.Fatalf("reached %d members, want %d", len(seen), test.want)
 			}
 		})
+	}
+
+	longName := strings.Repeat("界", 200)
+	for index := range 2 {
+		account, err := identity.CreateServiceAccount(ctx, longName, fmt.Sprintf("long-%d", index), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addMember(constants.PrincipalServiceAccount, account.ID)
+	}
+	longQuery := url.Values{"q": {longName}, "kind": {constants.PrincipalServiceAccount}, "limit": {"1"}}
+	_, first := list(longQuery)
+	longQuery.Set("cursor", first.NextCursor)
+	if code, second := list(longQuery); code != http.StatusOK || len(second.Items) != 1 || first.NextCursor == "" {
+		t.Fatalf("cursor of the longest search = %d, %#v", code, second)
 	}
 
 	_, users := list(url.Values{"kind": {constants.PrincipalUser}, "limit": {"5"}})

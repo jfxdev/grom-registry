@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1339,6 +1341,13 @@ func membershipPrincipalKey(principal foundation.PrincipalRef) string {
 	return principal.Kind + ":" + principal.ID.String()
 }
 
+// membershipsScope binds a cursor to one listing. It is hashed because a valid
+// search alone could push the encoded cursor past maxPageCursorLen.
+func membershipsScope(projectSlug, kind, query string) string {
+	digest := sha256.Sum256([]byte(projectSlug + "\x00" + kind + "\x00" + query))
+	return "memberships:" + hex.EncodeToString(digest[:])
+}
+
 func matchesMembershipQuery(query string, values ...string) bool {
 	if query == "" {
 		return true
@@ -1396,7 +1405,7 @@ func (s *Server) listMemberships(w http.ResponseWriter, r *http.Request) {
 	}
 	projectSlug := chi.URLParam(r, "project")
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	request, _, pageErr := pageRequest(r, "memberships:"+projectSlug+":kind="+kind+":q="+query)
+	request, _, pageErr := pageRequest(r, membershipsScope(projectSlug, kind, query))
 	if pageErr != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "Page cursor or limit is invalid")
 		return

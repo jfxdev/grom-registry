@@ -50,12 +50,12 @@ watch(() => members.data.value, (page) => {
       <h4 :id="`member-group-${kind}`">{{ label }}</h4>
       <span v-if="members.data.value">{{ members.data.value.total }} {{ search ? 'matching' : 'total' }}</span>
     </div>
+    <p v-if="members.isError.value" class="error-text" role="alert">{{ errorMessage }}</p>
     <p v-if="members.isPending.value" class="member-table-note">Loading {{ noun }}…</p>
-    <p v-else-if="members.isError.value && !members.data.value" class="error-text" role="alert">{{ errorMessage }}</p>
-    <p v-else-if="!items.length" class="member-table-note">
+    <p v-else-if="members.data.value && !items.length" class="member-table-note">
       {{ search ? `No ${noun} match this search.` : `No ${noun} are assigned to this project.` }}
     </p>
-    <div v-else class="member-table">
+    <div v-else-if="items.length" class="member-table">
       <div class="member-table-head" aria-hidden="true">
         <span>Member</span><span>Type</span><span>Role</span><span>Assigned</span><span>Actions</span>
       </div>
