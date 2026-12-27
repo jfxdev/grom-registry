@@ -131,20 +131,20 @@ func (s *Service) ListMemberships(ctx context.Context, actor foundation.Principa
 	return s.repository.ListMemberships(ctx, project.ID)
 }
 
-func (s *Service) ListMembershipsPage(ctx context.Context, actor foundation.PrincipalRef, systemAdmin bool, slug string, filter *projectdomain.MembershipPrincipalFilter, request foundation.PageRequest) (foundation.PageResult[projectdomain.Membership], error) {
+func (s *Service) ListMembershipsPage(ctx context.Context, actor foundation.PrincipalRef, systemAdmin bool, slug string, filter projectdomain.MembershipFilter, request foundation.PageRequest) (projectdomain.MembershipPage, error) {
 	project, err := s.repository.FindProjectBySlug(ctx, slug)
 	if err != nil {
-		return foundation.PageResult[projectdomain.Membership]{}, err
+		return projectdomain.MembershipPage{}, err
 	}
 	if !systemAdmin {
 		membership, findErr := s.repository.FindMembership(ctx, project.ID, actor)
 		if findErr != nil || membership.Role != constants.RoleAdmin {
-			return foundation.PageResult[projectdomain.Membership]{}, errors.New("project administrator permission required")
+			return projectdomain.MembershipPage{}, errors.New("project administrator permission required")
 		}
 	}
 	paged, ok := s.repository.(projectdomain.PagedRepository)
 	if !ok {
-		return foundation.PageResult[projectdomain.Membership]{}, errors.New("project pagination is not configured")
+		return projectdomain.MembershipPage{}, errors.New("project pagination is not configured")
 	}
 	return paged.ListMembershipsPage(ctx, project.ID, filter, request)
 }

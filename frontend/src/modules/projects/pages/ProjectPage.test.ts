@@ -130,6 +130,16 @@ function buttonWithText(wrapper: ReturnType<typeof mountPage>, text: string) {
   return button
 }
 
+type TestMember = { principalKind: string; principalName: string; principalDetail: string; [key: string]: unknown }
+
+function mockMembers(members: TestMember[]) {
+  mocks.listMembers.mockImplementation((_slug: string, kind: string, _cursor: string, query: string) => {
+    const items = members.filter((member) => member.principalKind === kind
+      && `${member.principalName} ${member.principalDetail}`.toLowerCase().includes(query))
+    return Promise.resolve({ items, total: items.length })
+  })
+}
+
 describe('ProjectPage membership management', () => {
   afterEach(() => {
     cleanup()
@@ -172,7 +182,7 @@ describe('ProjectPage membership management', () => {
 		mocks.getProject.mockResolvedValue({ id: 'project-1', slug: 'payments', name: 'Payments', canManage: true })
 		mocks.getRepository.mockResolvedValue(undefined)
     mocks.listRepositories.mockResolvedValue([])
-    mocks.listMembers.mockResolvedValue([])
+    mockMembers([])
     mocks.listArtifactDeletions.mockResolvedValue([])
     mocks.listInventory.mockResolvedValue([])
     mocks.listLifecycleRuns.mockResolvedValue([])
@@ -725,14 +735,14 @@ describe('ProjectPage membership management', () => {
   })
 
   it('manages existing members and surfaces removal errors', async () => {
-    mocks.listMembers.mockResolvedValue([{
+    mockMembers([{
       principalKind: 'user', principalId: 'user-2', principalName: 'writer', principalDetail: 'user@example.com', role: 'writer', createdAt: '2026-07-29T00:00:00Z',
     }])
     mocks.listUsers.mockResolvedValue([{ id: 'user-2', email: 'user@example.com', username: 'writer', systemAdmin: false, createdAt: '2026-07-29T00:00:00Z' }])
     mocks.deleteMember.mockRejectedValue(new APIError(409, 'conflict', 'Member removal denied'))
     renderPage()
     await fireEvent.click(await screen.findByRole('button', { name: 'Project settings' }))
-    await fireEvent.click(screen.getByRole('button', { name: 'Change role for writer' }))
+    await fireEvent.click(await screen.findByRole('button', { name: 'Change role for writer' }))
     const memberDialog = screen.getByRole('dialog', { name: 'Change role' })
     expect(within(memberDialog).queryByLabelText('Principal type')).toBeNull()
     expect(within(memberDialog).queryByLabelText('Principal')).toBeNull()
@@ -750,20 +760,20 @@ describe('ProjectPage membership management', () => {
   })
 
   it('uses a kind-based removal label for service accounts', async () => {
-    mocks.listMembers.mockResolvedValue([{
+    mockMembers([{
       principalKind: 'service_account', principalId: 'service-1', principalName: 'Payments CI', principalDetail: 'payments-ci', role: 'writer', createdAt: '2026-07-29T00:00:00Z',
     }])
     renderPage()
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Project settings' }))
 
-    expect(screen.getByRole('button', { name: 'Change role for Payments CI' }).className).toContain('grom-button-variant-cyan')
+    expect((await screen.findByRole('button', { name: 'Change role for Payments CI' })).className).toContain('grom-button-variant-cyan')
     expect(screen.getByRole('button', { name: 'Remove service account member' }).className).toContain('grom-button-variant-delete')
     expect(screen.getByTitle('Service account')).toBeTruthy()
   })
 
   it('separates users and service accounts into matching member tables', async () => {
-    mocks.listMembers.mockResolvedValue([
+    mockMembers([
       { principalKind: 'user', principalId: 'user-2', principalName: 'writer', principalDetail: 'user@example.com', role: 'writer', createdAt: '2026-07-29T00:00:00Z' },
       { principalKind: 'service_account', principalId: 'service-1', principalName: 'Payments CI', principalDetail: 'payments-ci', role: 'reader', createdAt: '2026-07-29T00:00:00Z' },
     ])
@@ -771,23 +781,30 @@ describe('ProjectPage membership management', () => {
     await flushPromises()
 
     await wrapper.get('button[aria-label="Project settings"]').trigger('click')
+    await flushPromises()
 
     expect(wrapper.get('.member-tables').findAll('.member-table')).toHaveLength(2)
     expect(wrapper.text()).toContain('Users')
     expect(wrapper.text()).toContain('Service accounts')
   })
 
-  it('searches members on the server and shows their names instead of IDs', async () => {
-    mocks.listMembers.mockImplementation((_slug, _cursor, query) => Promise.resolve(query === 'deploy' ? [{
-      principalKind: 'service_account', principalId: 'service-1', principalName: 'Deploy bot', principalDetail: 'deploy-bot', role: 'writer', createdAt: '2026-07-29T00:00:00Z',
-    }] : []))
+  it('searches members of both kinds on the server and shows their names instead of IDs', async () => {
+    mockMembers([
+      { principalKind: 'user', principalId: 'user-2', principalName: 'deployer', principalDetail: 'deployer@example.com', role: 'writer', createdAt: '2026-07-29T00:00:00Z' },
+      { principalKind: 'service_account', principalId: 'service-1', principalName: 'Deploy bot', principalDetail: 'deploy-bot', role: 'writer', createdAt: '2026-07-29T00:00:00Z' },
+      { principalKind: 'service_account', principalId: 'service-2', principalName: 'Scanner', principalDetail: 'scanner', role: 'reader', createdAt: '2026-07-29T00:00:00Z' },
+    ])
     renderPage()
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Project settings' }))
+    expect(await screen.findByText('Scanner')).toBeTruthy()
     await fireEvent.update(screen.getByRole('searchbox', { name: 'Search members' }), 'deploy')
 
-    await waitFor(() => expect(mocks.listMembers).toHaveBeenLastCalledWith('payments', '', 'deploy'))
     expect(await screen.findByText('Deploy bot')).toBeTruthy()
+    expect(await screen.findByText('deployer')).toBeTruthy()
+    expect(mocks.listMembers).toHaveBeenCalledWith('payments', 'user', '', 'deploy')
+    expect(mocks.listMembers).toHaveBeenCalledWith('payments', 'service_account', '', 'deploy')
+    expect(screen.queryByText('Scanner')).toBeNull()
     expect(screen.queryByText('service-1')).toBeNull()
   })
 

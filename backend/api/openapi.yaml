@@ -876,6 +876,12 @@ paths:
           schema:
             type: string
             maxLength: 200
+        - name: kind
+          in: query
+          required: false
+          description: Restrict the page and its total to one principal kind. Omit it to list every member.
+          schema:
+            $ref: "#/components/schemas/PrincipalKind"
       responses:
         "200":
           description: Project memberships
@@ -2481,8 +2487,12 @@ components:
           type: string
     MembershipPage:
       type: object
-      required: [items]
+      required: [items, total]
       properties:
+        total:
+          type: integer
+          minimum: 0
+          description: Number of memberships matching the query across all pages.
         items:
           type: array
           items:

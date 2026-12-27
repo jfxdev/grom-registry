@@ -1718,6 +1718,9 @@ type Membership struct {
 type MembershipPage struct {
 	Items      []Membership `json:"items"`
 	NextCursor *string      `json:"nextCursor,omitempty"`
+
+	// Total Number of memberships matching the query across all pages.
+	Total int `json:"total"`
 }
 
 // MembershipSource `manual` memberships are managed in the UI or API. `oidc_group` memberships are granted by an OpenID Connect group mapping and revoked when the user leaves every mapped group; editing one makes it manual.
@@ -2234,6 +2237,9 @@ type ListProjectMembersParams struct {
 
 	// Q Case-insensitive search across member names, usernames, and email addresses.
 	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// Kind Restrict the page and its total to one principal kind. Omit it to list every member.
+	Kind *PrincipalKind `form:"kind,omitempty" json:"kind,omitempty"`
 }
 
 // ListProjectRepositoriesParams defines parameters for ListProjectRepositories.

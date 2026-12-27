@@ -26,7 +26,7 @@ import type {
 import { Accordion } from '@/shared/components/ui/accordion'
 import { Badge } from '@/shared/components/ui/badge'
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@/shared/components/ui/breadcrumb'
-import { ActionButton, Button, DeleteButton } from '@/shared/components/ui/button'
+import { Button, DeleteButton } from '@/shared/components/ui/button'
 import { Card } from '@/shared/components/ui/card'
 import { DangerZone } from '@/shared/components/ui/danger-zone'
 import { Dialog } from '@/shared/components/ui/dialog'
@@ -39,7 +39,7 @@ import { artifactKindLabel, artifactPullCommand, repositoryProfileLabel, ROUTES 
 import { writeClipboardText } from '@/shared/lib/clipboard'
 import { pageItems, useCursorPagination } from '@/shared/lib/pagination'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { AlertTriangle, Archive, ArchiveRestore, Box, Check, Clipboard, HardDrive, Pencil, Plus, RefreshCw, Search, Settings2, ShieldCheck, Tags, Terminal, Trash2, Users, X } from '@lucide/vue'
+import { AlertTriangle, Archive, ArchiveRestore, Box, Check, Clipboard, HardDrive, Plus, RefreshCw, Search, Settings2, ShieldCheck, Tags, Terminal, Trash2, Users, X } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -51,7 +51,6 @@ import {
 	getProject,
   getRetentionAutomation,
   listArtifactDeletions,
-  listMembers,
   listRepositories,
   listTags,
   projectKeys,
@@ -61,6 +60,7 @@ import {
 	unarchiveRepository,
 } from '../api/projects'
 import type { TagSortBy } from '../api/projects'
+import ProjectMemberTable from '../components/ProjectMemberTable.vue'
 import RepositoryCreateModal from '../components/RepositoryCreateModal.vue'
 import RepositoryPolicyModal from '../components/RepositoryPolicyModal.vue'
 
@@ -103,7 +103,6 @@ const repositoryOperationError = ref('')
 const archiveRepositoryOpen = ref(false)
 const removeRepositoryOpen = ref(false)
 const repositoryPagination = useCursorPagination()
-const memberPagination = useCursorPagination()
 const memberSearch = ref('')
 const tagPagination = useCursorPagination()
 const inventoryPagination = useCursorPagination()
@@ -139,7 +138,6 @@ const repositories = useQuery({
 const repositoriesError = computed(() =>
   repositories.error.value instanceof APIError ? repositories.error.value.message : 'Could not load repositories. Please try again.',
 )
-const members = useQuery({ queryKey: computed(() => [...projectKeys.members(slug.value), memberSearch.value.trim(), memberPagination.cursor.value]), queryFn: () => listMembers(slug.value, memberPagination.cursor.value, memberSearch.value.trim()), enabled: computed(() => session.user?.systemViewer !== true) })
 const accounts = useQuery({ queryKey: serviceAccountKeys.list(), queryFn: () => listServiceAccounts(), enabled: computed(() => session.user?.systemViewer !== true) })
 const canManage = computed(() =>
   session.user?.systemViewer !== true && project.data.value?.canManage === true,
@@ -202,13 +200,10 @@ const inventoryDescription = computed(() => tagSearchQuery.value.trim()
   ? `${inventoryItems.value.length} matching manifests`
   : `${inventoryItems.value.length} observed manifests`,
 )
-const memberGroups = computed(() => {
-  const items = pageItems(members.data.value)
-  return [
-    { kind: 'user' as const, label: 'Users', members: items.filter((member) => member.principalKind === 'user') },
-    { kind: 'service_account' as const, label: 'Service accounts', members: items.filter((member) => member.principalKind === 'service_account') },
-  ].filter((group) => group.members.length)
-})
+const memberGroups: { kind: PrincipalKind; label: string }[] = [
+  { kind: 'user', label: 'Users' },
+  { kind: 'service_account', label: 'Service accounts' },
+]
 
 watch([repositoryId, () => repositories.data.value, () => routedRepository.data.value], ([id, page, routed]) => {
   if (!id) {
@@ -226,7 +221,6 @@ watch(repositoryId, () => {
   lifecyclePagination.reset()
 })
 
-watch(memberSearch, () => memberPagination.reset())
 watch(repositorySearchQuery, () => repositoryPagination.reset())
 watch(tagSearchQuery, () => {
   tagPagination.reset()
@@ -517,6 +511,11 @@ function editMember(member: Membership) {
   memberError.value = ''
 }
 
+function requestMemberRemoval(member: Membership) {
+  memberError.value = ''
+  membershipToRemove.value = member
+}
+
 function openMemberModal() {
   if (!canManage.value) return
   memberKind.value = 'service_account'
@@ -746,40 +745,18 @@ function policySummary(policy: Repository['policies'][number]) {
               <Button size="sm" @click="openMemberModal"><Plus :size="15" /> Add member</Button>
             </div>
           </div>
-          <div v-if="!pageItems(members.data.value).length" class="mt-3 rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-            {{ memberSearch.trim() ? 'No members match this search.' : 'No members are assigned to this project.' }}
+          <div class="member-tables mt-3">
+            <ProjectMemberTable
+              v-for="group in memberGroups"
+              :key="group.kind"
+              :slug="slug"
+              :kind="group.kind"
+              :label="group.label"
+              :search="memberSearch.trim()"
+              @edit="editMember"
+              @remove="requestMemberRemoval"
+            />
           </div>
-          <div v-else class="member-tables mt-3">
-            <section v-for="group in memberGroups" :key="group.kind" class="member-table-group" :aria-labelledby="`member-group-${group.kind}`">
-              <div class="member-table-group-heading">
-                <h4 :id="`member-group-${group.kind}`">{{ group.label }}</h4>
-                <span>{{ group.members.length }} on this page</span>
-              </div>
-              <div class="member-table">
-                <div class="member-table-head" aria-hidden="true">
-                  <span>Member</span><span>Type</span><span>Role</span><span>Assigned</span><span>Actions</span>
-                </div>
-                <div v-for="member in group.members" :key="`${member.principalKind}:${member.principalId}`" class="member-row">
-                  <div class="member-identity"><p class="text-sm font-semibold">{{ member.principalName }}</p><p class="mt-1 text-xs text-muted-foreground">{{ member.principalDetail }}</p></div>
-                  <PrincipalTypeBadge class="member-type" :kind="member.principalKind" :icon-only="true" />
-                  <span class="member-role flex flex-wrap items-center gap-1"><Badge>{{ member.role }}</Badge><Badge v-if="member.source === 'oidc_group'" tone="neutral" title="Granted by an identity provider group mapping. Changing the role here makes it a manual grant.">SSO group</Badge></span>
-                  <p class="member-assigned text-xs text-muted-foreground">{{ new Date(member.createdAt).toLocaleDateString() }}</p>
-                  <div class="member-actions flex gap-1">
-                    <ActionButton variant="cyan" size="icon" :aria-label="`Change role for ${member.principalName}`" @click="editMember(member)"><Pencil :size="15" /></ActionButton>
-                    <DeleteButton size="icon" :aria-label="`Remove ${member.principalKind === 'service_account' ? 'service account' : 'user'} member`" @click="memberError = ''; membershipToRemove = member" />
-                  </div>
-                </div>
-              </div>
-            </section>
-          </div>
-          <PaginationControls
-            :page="memberPagination.page.value"
-            :has-previous="memberPagination.hasPrevious.value"
-            :has-next="Boolean(members.data.value?.nextCursor)"
-            :disabled="members.isFetching.value"
-            @previous="memberPagination.previous()"
-            @next="memberPagination.next(members.data.value?.nextCursor)"
-          />
         </section>
         <DangerZone
           v-if="session.user?.systemAdmin"
@@ -1429,38 +1406,9 @@ function policySummary(policy: Repository['policies'][number]) {
   padding-left: 2.15rem;
 }
 
-.member-table {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 0.7rem;
-  background: var(--surface);
-}
-
 .member-tables {
   display: grid;
   gap: 1rem;
-}
-
-.member-table-group {
-  display: grid;
-  gap: 0.45rem;
-}
-
-.member-table-group-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.member-table-group-heading h4 {
-  margin: 0;
-  font-size: 0.82rem;
-}
-
-.member-table-group-heading span {
-  color: var(--muted-foreground);
-  font-size: 0.72rem;
 }
 
 .member-role-target {
@@ -1472,37 +1420,6 @@ function policySummary(policy: Repository['policies'][number]) {
   border-radius: 0.65rem;
   background: rgba(255, 255, 255, 0.018);
   padding: 0.8rem;
-}
-
-.member-table-head,
-.member-row {
-  display: grid;
-  grid-template-columns: minmax(10rem, 1.25fr) minmax(7.75rem, 0.8fr) minmax(4.5rem, auto) minmax(6.5rem, 0.7fr) auto;
-  align-items: center;
-  gap: 0.8rem;
-  padding: 0.75rem 1rem;
-}
-
-.member-table-head {
-  border-bottom: 1px solid var(--border);
-  color: var(--muted-foreground);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.member-row + .member-row {
-  border-top: 1px solid var(--border);
-}
-
-.member-role,
-.member-type {
-  justify-self: start;
-}
-
-.member-actions {
-  justify-self: end;
 }
 
 @media (max-width: 700px) {
@@ -1524,51 +1441,6 @@ function policySummary(policy: Repository['policies'][number]) {
   .member-search {
     width: auto;
     flex: 1;
-  }
-
-  .member-table-head {
-    display: none;
-  }
-
-  .member-row {
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    gap: 0.55rem;
-    padding: 0.7rem 0.85rem;
-  }
-
-  .member-identity {
-    min-width: 0;
-  }
-
-  .member-identity p:first-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .member-identity p:last-child {
-    display: none;
-  }
-
-  .member-type {
-    display: inline-flex;
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .member-role {
-    grid-column: 3;
-    grid-row: 1;
-  }
-
-  .member-assigned {
-    display: none;
-  }
-
-  .member-actions {
-    grid-column: 4;
-    grid-row: 1;
-    justify-self: end;
   }
 }
 

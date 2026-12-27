@@ -130,3 +130,75 @@ func assertProjectMembership(t *testing.T, ctx context.Context, repository *Repo
 		t.Fatalf("membership = %s/%s, want %s/%s", membership.Role, membership.Source, role, source)
 	}
 }
+
+func TestListMembershipsPageReachesEveryMemberOfEachKind(t *testing.T) {
+	forEachProjectRepositoryDatabase(t, func(t *testing.T, ctx context.Context, db *bun.DB) {
+		repository := New(db)
+		owner := foundation.PrincipalRef{Kind: constants.PrincipalUser, ID: foundation.NewID()}
+		project := &projectdomain.Project{
+			ID: foundation.NewID(), Slug: "members-" + foundation.NewID().String()[:8], Name: "members",
+			Mode: constants.ProjectModeStandard, CreatedBy: owner.ID, CreatedAt: time.Now().UTC(),
+		}
+		membership := func(principal foundation.PrincipalRef) *projectdomain.Membership {
+			return &projectdomain.Membership{
+				ProjectID: project.ID, PrincipalKind: principal.Kind, PrincipalID: principal.ID,
+				Role: constants.RoleAdmin, Source: constants.GrantSourceManual, CreatedAt: time.Now().UTC(),
+			}
+		}
+		if err := repository.CreateProject(ctx, project, membership(owner)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cleanup := context.Background()
+			_, _ = db.NewDelete().Model((*membershipModel)(nil)).Where("project_id = ?", project.ID.String()).Exec(cleanup)
+			_, _ = db.NewDelete().Model((*projectModel)(nil)).Where("id = ?", project.ID.String()).Exec(cleanup)
+		})
+		members := map[string][]foundation.PrincipalRef{constants.PrincipalUser: {owner}}
+		add := func(kind string, count int) {
+			for range count {
+				principal := foundation.PrincipalRef{Kind: kind, ID: foundation.NewID()}
+				if err := repository.UpsertMembership(ctx, membership(principal)); err != nil {
+					t.Fatal(err)
+				}
+				members[kind] = append(members[kind], principal)
+			}
+		}
+		add(constants.PrincipalUser, 6)
+		add(constants.PrincipalServiceAccount, 6)
+
+		collect := func(filter projectdomain.MembershipFilter, wantTotal int) {
+			t.Helper()
+			request := foundation.PageRequest{Limit: 5, Scope: "test"}
+			seen := map[foundation.PrincipalRef]bool{}
+			for {
+				page, err := repository.ListMembershipsPage(ctx, project.ID, filter, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if page.Total != wantTotal {
+					t.Fatalf("filter %#v: total = %d, want %d", filter, page.Total, wantTotal)
+				}
+				for _, item := range page.Items {
+					principal := foundation.PrincipalRef{Kind: item.PrincipalKind, ID: item.PrincipalID}
+					if seen[principal] || (filter.Kind != "" && item.PrincipalKind != filter.Kind) {
+						t.Fatalf("filter %#v returned unexpected member %#v", filter, principal)
+					}
+					seen[principal] = true
+				}
+				if page.NextCursor == "" {
+					break
+				}
+				request.Cursor = page.NextCursor
+			}
+			if len(seen) != wantTotal {
+				t.Fatalf("filter %#v reached %d members, want %d", filter, len(seen), wantTotal)
+			}
+		}
+		collect(projectdomain.MembershipFilter{}, 13)
+		collect(projectdomain.MembershipFilter{Kind: constants.PrincipalUser}, 7)
+		collect(projectdomain.MembershipFilter{Kind: constants.PrincipalServiceAccount}, 6)
+		both := append(append([]foundation.PrincipalRef{}, members[constants.PrincipalUser][:6]...), members[constants.PrincipalServiceAccount][0])
+		collect(projectdomain.MembershipFilter{Kind: constants.PrincipalUser, Principals: both}, 6)
+		collect(projectdomain.MembershipFilter{Principals: []foundation.PrincipalRef{}}, 0)
+	})
+}

@@ -1326,6 +1326,7 @@ type membershipResponse struct {
 
 type membershipPageResponse struct {
 	Items      []membershipResponse `json:"items"`
+	Total      int                  `json:"total"`
 	NextCursor string               `json:"nextCursor,omitempty"`
 }
 
@@ -1384,13 +1385,18 @@ func (s *Server) listMemberships(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "Installation viewer accounts cannot access user memberships")
 		return
 	}
-	if !validListQuery(r, "cursor", "limit", "q") {
+	if !validListQuery(r, "cursor", "limit", "q", "kind") {
 		writeError(w, r, http.StatusBadRequest, "invalid_query", "Query parameters are invalid")
+		return
+	}
+	kind := r.URL.Query().Get("kind")
+	if r.URL.Query().Has("kind") && kind != constants.PrincipalUser && kind != constants.PrincipalServiceAccount {
+		writeError(w, r, http.StatusBadRequest, "invalid_query", "Member kind must be user or service_account")
 		return
 	}
 	projectSlug := chi.URLParam(r, "project")
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	request, _, pageErr := pageRequest(r, "memberships:"+projectSlug+":q="+query)
+	request, _, pageErr := pageRequest(r, "memberships:"+projectSlug+":kind="+kind+":q="+query)
 	if pageErr != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_cursor", "Page cursor or limit is invalid")
 		return
@@ -1400,16 +1406,16 @@ func (s *Server) listMemberships(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	var filter *projectdomain.MembershipPrincipalFilter
+	filter := projectdomain.MembershipFilter{Kind: kind}
 	if query != "" {
-		filter = &projectdomain.MembershipPrincipalFilter{Principals: matched}
+		filter.Principals = matched
 	}
 	memberships, err := s.projects.ListMembershipsPage(r.Context(), principalForUser(user), user.SystemAdmin, projectSlug, filter, request)
 	if err != nil {
 		writeError(w, r, http.StatusForbidden, "forbidden", err.Error())
 		return
 	}
-	response := membershipPageResponse{Items: make([]membershipResponse, 0, len(memberships.Items)), NextCursor: memberships.NextCursor}
+	response := membershipPageResponse{Items: make([]membershipResponse, 0, len(memberships.Items)), Total: memberships.Total, NextCursor: memberships.NextCursor}
 	for _, membership := range memberships.Items {
 		principal := foundation.PrincipalRef{Kind: membership.PrincipalKind, ID: membership.PrincipalID}
 		identity, ok := details[membershipPrincipalKey(principal)]

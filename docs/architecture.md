@@ -334,6 +334,10 @@ service-account memberships expose display name and registry username. A
 membership-name search first resolves matching principals through Identity, then
 passes only those principal references to the Projects pagination repository;
 Projects never reads Identity tables directly.
+The optional `kind` query parameter limits a page to users or service accounts,
+and `total` counts every match across pages. Project settings pages and searches
+the two kinds independently (`ProjectMemberTable.vue`), so neither can push the
+other off a shared page.
 
 ## Security and deployment
 
