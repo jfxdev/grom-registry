@@ -62,20 +62,23 @@ func (r *Repository) ListProjectsPageForPrincipal(ctx context.Context, principal
 	return result, nil
 }
 
-func (r *Repository) ListMembershipsPage(ctx context.Context, projectID foundation.ID, filter *projectdomain.MembershipPrincipalFilter, request foundation.PageRequest) (foundation.PageResult[projectdomain.Membership], error) {
+func (r *Repository) ListMembershipsPage(ctx context.Context, projectID foundation.ID, filter projectdomain.MembershipFilter, request foundation.PageRequest) (projectdomain.MembershipPage, error) {
 	marker := ""
 	if request.Cursor != "" {
 		cursor, err := foundation.DecodePageCursor(request.Cursor, request.Scope)
 		if err != nil || !strings.Contains(cursor.Marker, "\x00") {
-			return foundation.PageResult[projectdomain.Membership]{}, fmt.Errorf("invalid cursor")
+			return projectdomain.MembershipPage{}, fmt.Errorf("invalid cursor")
 		}
 		marker = cursor.Marker
 	}
 	models := make([]membershipModel, 0, request.Limit+1)
 	query := r.db.NewSelect().Model(&models).Where("project_id = ?", projectID.String())
-	if filter != nil {
+	if filter.Kind != "" {
+		query = query.Where("principal_kind = ?", filter.Kind)
+	}
+	if filter.Principals != nil {
 		if len(filter.Principals) == 0 {
-			return foundation.PageResult[projectdomain.Membership]{Items: []projectdomain.Membership{}}, nil
+			return projectdomain.MembershipPage{PageResult: foundation.PageResult[projectdomain.Membership]{Items: []projectdomain.Membership{}}}, nil
 		}
 		conditions := make([]string, 0, len(filter.Principals))
 		arguments := make([]any, 0, len(filter.Principals)*2)
@@ -85,14 +88,22 @@ func (r *Repository) ListMembershipsPage(ctx context.Context, projectID foundati
 		}
 		query = query.Where("("+strings.Join(conditions, " OR ")+")", arguments...)
 	}
+	// Count before applying the cursor so every page reports the same total.
+	total, err := query.Count(ctx)
+	if err != nil {
+		return projectdomain.MembershipPage{}, err
+	}
 	if marker != "" {
 		parts := strings.SplitN(marker, "\x00", 2)
 		query = query.Where("(principal_kind > ? OR (principal_kind = ? AND principal_id > ?))", parts[0], parts[0], parts[1])
 	}
 	if err := query.OrderExpr("principal_kind ASC, principal_id ASC").Limit(request.Limit + 1).Scan(ctx); err != nil {
-		return foundation.PageResult[projectdomain.Membership]{}, err
+		return projectdomain.MembershipPage{}, err
 	}
-	result := foundation.PageResult[projectdomain.Membership]{Items: make([]projectdomain.Membership, 0, projectMin(len(models), request.Limit))}
+	result := projectdomain.MembershipPage{
+		PageResult: foundation.PageResult[projectdomain.Membership]{Items: make([]projectdomain.Membership, 0, projectMin(len(models), request.Limit))},
+		Total:      total,
+	}
 	for _, model := range models[:projectMin(len(models), request.Limit)] {
 		result.Items = append(result.Items, *toMembership(&model))
 	}

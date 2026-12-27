@@ -47,12 +47,11 @@ export const createProject = (input: CreateProjectRequest) =>
   apiRequest<Project>('/api/v1/projects', { method: 'POST', body: JSON.stringify(input) })
 export const deleteProject = (slug: string) =>
   apiRequest<void>(`/api/v1/projects/${encodeURIComponent(slug)}`, { method: 'DELETE' })
-export const listMembers = (slug: string, cursor = '', query = '') => {
-  const params = new URLSearchParams()
+export const listMembers = (slug: string, kind: PrincipalKind, cursor = '', query = '') => {
+  const params = new URLSearchParams({ kind })
   if (query) params.set('q', query)
   if (cursor) params.set('cursor', cursor)
-  const suffix = params.toString()
-  return apiRequest<MembershipPage>(`/api/v1/projects/${encodeURIComponent(slug)}/members${suffix ? `?${suffix}` : ''}`)
+  return apiRequest<MembershipPage>(`/api/v1/projects/${encodeURIComponent(slug)}/members?${params}`)
 }
 export const setMember = (slug: string, kind: PrincipalKind, id: string, role: ProjectRole) =>
   apiRequest<{ status: string }>(`/api/v1/projects/${encodeURIComponent(slug)}/members/${kind}/${id}`, {

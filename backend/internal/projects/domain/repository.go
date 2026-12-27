@@ -24,11 +24,22 @@ type Repository interface {
 
 type PagedRepository interface {
 	ListProjectsPageForPrincipal(ctx context.Context, principal foundation.PrincipalRef, systemAdmin bool, request foundation.PageRequest) (foundation.PageResult[Project], error)
-	ListMembershipsPage(ctx context.Context, projectID foundation.ID, filter *MembershipPrincipalFilter, request foundation.PageRequest) (foundation.PageResult[Membership], error)
+	ListMembershipsPage(ctx context.Context, projectID foundation.ID, filter MembershipFilter, request foundation.PageRequest) (MembershipPage, error)
 }
 
-// MembershipPrincipalFilter keeps identity lookup outside the Projects context
-// while allowing it to page only the membership records selected by a caller.
-type MembershipPrincipalFilter struct {
+// MembershipFilter keeps identity lookup outside the Projects context while
+// allowing it to page only the membership records selected by a caller.
+type MembershipFilter struct {
+	// Kind restricts the listing to one principal kind; empty means every kind.
+	Kind string
+	// Principals restricts the listing to these principals. Nil means no
+	// restriction, while an empty non-nil slice matches nothing.
 	Principals []foundation.PrincipalRef
+}
+
+// MembershipPage is one page of memberships. Total counts every membership
+// matching the filter, not only the ones on this page.
+type MembershipPage struct {
+	foundation.PageResult[Membership]
+	Total int
 }

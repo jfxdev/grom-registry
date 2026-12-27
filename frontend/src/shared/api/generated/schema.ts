@@ -1250,6 +1250,8 @@ export interface components {
             nextCursor?: string;
         };
         MembershipPage: {
+            /** @description Number of memberships matching the query across all pages. */
+            total: number;
             items: components["schemas"]["Membership"][];
             nextCursor?: string;
         };
@@ -2886,6 +2888,8 @@ export interface operations {
                 limit?: components["parameters"]["PageLimit"];
                 /** @description Case-insensitive search across member names, usernames, and email addresses. */
                 q?: string;
+                /** @description Restrict the page and its total to one principal kind. Omit it to list every member. */
+                kind?: components["schemas"]["PrincipalKind"];
             };
             header?: never;
             path: {
